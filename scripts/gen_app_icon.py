@@ -3,19 +3,26 @@
 
 The script renders three 1024x1024 variants from one confirmed geometry:
 
-* ``icon-1024.png``       - default/light: light silver-gray back F and pure
-                            white front F on an opaque neutral dark background.
-* ``icon-1024-dark.png``  - dark: same two-tone lettering on a transparent
-                            background (RGBA); the system dark backdrop shows
-                            through and the shadow stays alpha-based.
+* ``icon-1024.png``       - default/light: an opaque white / very-light-gray
+                            background with a medium-gray back F and a dark
+                            ink front F, so it reads as a "light" icon when
+                            the system is in light appearance.
+* ``icon-1024-dark.png``  - dark: an opaque black / near-black background with
+                            a light-silver back F and a pure-white front F,
+                            so it reads as a "dark" icon in dark appearance.
 * ``icon-1024-tinted.png`` - tinted: grayscale-encoded back (201) and front
                             (255) lettering on a neutral dark gray background
                             (RGB, R=G=B pixel by pixel), so the system can tint
                             it while preserving the two-layer luminance gap.
 
-The back F is a neutral light silver rather than pure white: the separation
-between the two floating letters comes from a luminance step plus a soft,
-genuinely Gaussian cast shadow instead of from color.
+Together with the three-appearance ``Contents.json`` (no appearance = light
+default, plus ``dark`` and ``tinted``), this lets iOS switch the icon purely
+through its native appearance variant mechanism - no runtime swapping.
+
+The separation between the two floating letters comes from a luminance step
+plus a soft, genuinely Gaussian cast shadow instead of from color. The two
+layers keep an absolute luminance gap of at least 35 in every variant; on the
+light variant the FRONT is the darker layer, so the check uses ``abs``.
 
 Rendering note
 --------------
@@ -24,8 +31,8 @@ CairoSVG 2.8.2 has no ``feGaussianBlur`` implementation (only ``feOffset``,
 shadows are therefore built in Pillow from each glyph's antialiased alpha
 mask with ``ImageFilter.GaussianBlur``, then alpha-composited between the
 layers. This produces the real soft falloff that an ``feDropShadow`` would.
-The two F layers keep the exact confirmed path and transforms, and all layer
-colors / backgrounds remain unchanged.
+The two F layers keep the exact confirmed path and transforms; only the layer
+colors and backgrounds were recolored for the light/dark appearance fix.
 """
 
 from __future__ import annotations
@@ -79,18 +86,31 @@ BACK_SHADOW_OPACITY: float = 0.50
 FRONT_SHADOW_OPACITY: float = 0.44
 
 # Neutral palette - no theme color, no hue cast.
-LIGHT_BG_TOP: str = "#16191E"
-LIGHT_BG_BOTTOM: str = "#0B0D10"
+# Light variant: opaque white -> very-light-gray background.
+LIGHT_BG_TOP: str = "#FFFFFF"
+LIGHT_BG_BOTTOM: str = "#F5F6F8"
+# Dark variant: opaque black -> near-black background.
+DARK_BG_TOP: str = "#000000"
+DARK_BG_BOTTOM: str = "#0A0C10"
+# Tinted variant: neutral dark gray background (unchanged grayscale mechanism).
 TINTED_BG_TOP: str = "#1C1C1C"
 TINTED_BG_BOTTOM: str = "#0A0A0A"
 
-# Luminance gap between the two floating letters.
-BACK_GLYPH_SILVER: str = "#C6CCD4"      # ~203 luma: "light silver", still reads white
-FRONT_GLYPH_WHITE: str = "#FFFFFF"      # 255 luma: pure white, front and brightest
-TINTED_BACK_GRAY: str = "#C9C9C9"       # exactly 201, explicit neutral gray
-TINTED_FRONT_GRAY: str = "#FFFFFF"      # exactly 255
-SHADOW_COLOR: str = "#3A3A3A"           # light/dark: neutral gray, alpha carries depth
-TINTED_SHADOW_COLOR: str = "#3A3A3A"    # neutral mid-dark gray, R=G=B
+# Two-layer lettering. The absolute luminance gap is kept >= 35 in each
+# variant; on the light variant the front F is the darker layer.
+LIGHT_BACK_GLYPH: str = "#8A9099"      # ~143 luma: medium gray back F on white
+LIGHT_FRONT_GLYPH: str = "#1C2026"     # ~31 luma: dark ink front F on white
+DARK_BACK_GLYPH: str = "#C6CCD4"       # ~203 luma: light silver back F on black
+DARK_FRONT_GLYPH: str = "#FFFFFF"      # 255 luma: pure white front F on black
+TINTED_BACK_GRAY: str = "#C9C9C9"      # exactly 201, explicit neutral gray
+TINTED_FRONT_GRAY: str = "#FFFFFF"     # exactly 255
+
+# Cast shadows are neutral dark gray with the alpha channel carrying depth.
+# A dark gray shadow stays visible on the light (white) background and reads
+# as a subtle contact shadow on the dark (black) background.
+LIGHT_SHADOW_COLOR: str = "#3A3A3A"    # dark gray, semi-transparent, visible on white
+DARK_SHADOW_COLOR: str = "#3A3A3A"     # same neutral gray, subtle on black
+TINTED_SHADOW_COLOR: str = "#3A3A3A"   # neutral mid-dark gray, R=G=B
 
 # Sample points that land on one layer only (output pixel coordinates).
 SAMPLE_BACK: tuple[int, int] = (370, 600)
@@ -99,7 +119,8 @@ SAMPLE_FRONT: tuple[int, int] = (500, 680)
 ZOOM_BOX: tuple[int, int, int, int] = (300, 260, 720, 700)
 ZOOM_FACTOR: int = 3
 
-# Exact Contents.json requested by the design.
+# Exact Contents.json requested by the design. Three appearance slots keep
+# the icon fully system-driven: light = default (no appearance), dark, tinted.
 CONTENTS_JSON_TEXT: str = """{
   "images": [
     { "filename": "icon-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024" },
@@ -131,12 +152,11 @@ def _svg_document(body: str) -> str:
 
 
 def build_background_svg(variant: str) -> str:
-    """Return the SVG for the background layer of one variant."""
-    if variant == "dark":
-        # Empty document: every pixel outside the artwork stays alpha=0.
-        return _svg_document("")
+    """Return the SVG for the opaque background layer of one variant."""
     if variant == "light":
         top, bottom, gradient_id = LIGHT_BG_TOP, LIGHT_BG_BOTTOM, "bgLight"
+    elif variant == "dark":
+        top, bottom, gradient_id = DARK_BG_TOP, DARK_BG_BOTTOM, "bgDark"
     elif variant == "tinted":
         top, bottom, gradient_id = TINTED_BG_TOP, TINTED_BG_BOTTOM, "bgTinted"
     else:
@@ -209,12 +229,15 @@ def _srgb_profile() -> bytes | None:
 
 def render_variant(variant: str, output_path: Path) -> Image.Image:
     """Render, composite and save one complete variant."""
-    if variant == "tinted":
+    if variant == "light":
+        back_fill, front_fill = LIGHT_BACK_GLYPH, LIGHT_FRONT_GLYPH
+        shadow_color = LIGHT_SHADOW_COLOR
+    elif variant == "dark":
+        back_fill, front_fill = DARK_BACK_GLYPH, DARK_FRONT_GLYPH
+        shadow_color = DARK_SHADOW_COLOR
+    elif variant == "tinted":
         back_fill, front_fill = TINTED_BACK_GRAY, TINTED_FRONT_GRAY
         shadow_color = TINTED_SHADOW_COLOR
-    elif variant in ("light", "dark"):
-        back_fill, front_fill = BACK_GLYPH_SILVER, FRONT_GLYPH_WHITE
-        shadow_color = SHADOW_COLOR
     else:
         raise ValueError(f"Unknown icon variant: {variant!r}")
 
@@ -236,6 +259,7 @@ def render_variant(variant: str, output_path: Path) -> Image.Image:
     canvas.alpha_composite(front_glyph)
 
     if variant == "dark":
+        # Opaque RGBA: every pixel (including the corners) has alpha=255.
         image = canvas
     else:
         image = canvas.convert("RGB")
@@ -273,14 +297,26 @@ def _luma(pixel: tuple[int, ...]) -> int:
     return int(round(0.299 * red + 0.587 * green + 0.114 * blue))
 
 
+def _corner_pixels(image: Image.Image) -> list[tuple[int, ...]]:
+    """Return the four corner pixels in (top-left, top-right, bottom-left, bottom-right) order."""
+    return [
+        image.getpixel((0, 0)),
+        image.getpixel((ICON_SIZE - 1, 0)),
+        image.getpixel((0, ICON_SIZE - 1)),
+        image.getpixel((ICON_SIZE - 1, ICON_SIZE - 1)),
+    ]
+
+
 def count_tone_bands(image: Image.Image) -> dict[str, int]:
-    """Count near-black and midtone pixels used to verify a soft shadow."""
+    """Count near-black, near-white and midtone pixels used to verify the shadows."""
     rgb = image.convert("RGB")
     luma_values = (_luma(pixel) for pixel in _iter_pixels(rgb))
-    counts = {"near_black": 0, "mid_26_100": 0, "mid_26_150": 0}
+    counts = {"near_black": 0, "near_white": 0, "mid_26_100": 0, "mid_26_150": 0}
     for value in luma_values:
         if value <= 8:
             counts["near_black"] += 1
+        if value >= 240:
+            counts["near_white"] += 1
         if 26 <= value <= 100:
             counts["mid_26_100"] += 1
         if 26 <= value <= 150:
@@ -310,31 +346,16 @@ def build_preview(icons: list[tuple[Path, str]]) -> None:
         anchor="mm",
     )
 
-    checker_light = (58, 58, 58)
-    checker_dark = (38, 38, 38)
-    checker_step = 22
     label_y = top + icon_display + 44
 
     for index, (path, label) in enumerate(icons):
         left = pad + index * (icon_display + gap)
         box = (left, top, left + icon_display, top + icon_display)
 
-        if "dark" in path.name:
-            # Reveal the real transparency of the dark variant with a checkerboard.
-            for row in range(top, top + icon_display, checker_step):
-                for col in range(left, left + icon_display, checker_step):
-                    color = checker_light if ((row - top) // checker_step + (col - left) // checker_step) % 2 == 0 else checker_dark
-                    draw.rectangle(
-                        (col, row, min(col + checker_step, box[2]), min(row + checker_step, box[3])),
-                        fill=color,
-                    )
-            dark_icon = Image.open(path).convert("RGBA")
-            dark_icon = dark_icon.resize((icon_display, icon_display), Image.Resampling.LANCZOS)
-            canvas.paste(dark_icon, (left, top), dark_icon)
-        else:
-            icon = Image.open(path).convert("RGB")
-            icon = icon.resize((icon_display, icon_display), Image.Resampling.LANCZOS)
-            canvas.paste(icon, (left, top))
+        # All three variants now have opaque backgrounds: paste them directly.
+        icon = Image.open(path).convert("RGB")
+        icon = icon.resize((icon_display, icon_display), Image.Resampling.LANCZOS)
+        canvas.paste(icon, (left, top))
 
         draw.rounded_rectangle(box, radius=22, outline=(92, 96, 104), width=2)
         draw.text(
@@ -388,27 +409,42 @@ def verify_assets() -> list[str]:
             front_luma = _luma(front_pixel)
             lines.append(
                 f"  layer samples: back={back_pixel} (luma={back_luma}), "
-                f"front={front_pixel} (luma={front_luma}), gap={front_luma - back_luma}"
+                f"front={front_pixel} (luma={front_luma}), abs_gap={abs(front_luma - back_luma)}"
             )
-            assert front_luma - back_luma >= 35, f"{path.name}: layer luminance gap too small"
+            assert abs(front_luma - back_luma) >= 35, f"{path.name}: layer luminance gap too small"
 
             if path == LIGHT_ICON:
+                corners = _corner_pixels(image)
+                corner_rgb = [tuple(pixel[:3]) for pixel in corners]
+                lines.append(f"  light background: corner_rgb={corner_rgb}")
+                assert all(
+                    all(channel >= 240 for channel in pixel) for pixel in corner_rgb
+                ), "light variant corners must be near-white"
+
                 bands = count_tone_bands(image)
                 lines.append(
                     f"  shadow tones: near_black(<=8)={bands['near_black']}, "
+                    f"near_white(>=240)={bands['near_white']}, "
                     f"mid(26-100)={bands['mid_26_100']}, mid(26-150)={bands['mid_26_150']}"
                 )
-                assert bands["near_black"] < 1000, "shadow still has a near-black plateau"
+                assert bands["near_black"] < 1000, "light variant has a near-black plateau"
+                assert bands["near_white"] > 400000, "light variant background is not bright enough"
                 assert bands["mid_26_150"] > 3000, "shadow lacks soft midtone gradient"
 
             if path == DARK_ICON:
-                corners = [image.getpixel(p)[3] for p in ((0, 0), (1023, 0), (0, 1023), (1023, 1023))]
-                opaque_count = sum(1 for a in _iter_pixels(image.getchannel("A")) if a > 0)
+                corners = _corner_pixels(image)
+                corner_alphas = [pixel[3] for pixel in corners]
+                corner_rgb = [tuple(pixel[:3]) for pixel in corners]
+                opaque_count = sum(1 for a in _iter_pixels(image.getchannel("A")) if a == 255)
                 lines.append(
-                    f"  dark background: corner_alphas={corners}, nontransparent_pixels={opaque_count}"
+                    f"  dark background: corner_alphas={corner_alphas}, "
+                    f"corner_rgb={corner_rgb}, fully_opaque_pixels={opaque_count}"
                 )
-                assert all(a == 0 for a in corners), "dark variant has a non-transparent corner"
-                assert opaque_count > 0, "dark variant has no glyph pixels"
+                assert all(a == 255 for a in corner_alphas), "dark variant has a non-opaque corner"
+                assert all(
+                    all(channel < 20 for channel in pixel) for pixel in corner_rgb
+                ), "dark variant corners must be near-black"
+                assert opaque_count == ICON_SIZE * ICON_SIZE, "dark variant background must be fully opaque"
                 assert back_pixel[3] == 255 and front_pixel[3] == 255, "glyph layers must be opaque"
 
             if path == TINTED_ICON:
@@ -452,8 +488,8 @@ def main() -> int:
 
     build_preview(
         [
-            (LIGHT_ICON, "默认（深底白FF）"),
-            (DARK_ICON, "深色（透明白FF）"),
+            (LIGHT_ICON, "默认（白底深FF）"),
+            (DARK_ICON, "深色（黑底白FF）"),
             (TINTED_ICON, "染色（灰度·系统可上色）"),
         ]
     )
