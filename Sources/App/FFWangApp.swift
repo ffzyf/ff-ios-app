@@ -86,6 +86,20 @@ struct FFWangApp: App {
             .environmentObject(rockGuide)
             .environmentObject(monitor)
             .preferredColorScheme(appearance.scheme)
+            // 桌面图标一次性迁移（5.7.x BugFix）：老用户桌面被旧版切成了静态备用图标，
+            // 切系统深浅时图标不变。这里在 scene 首次进入 .active 时恢复成主图标。
+            //
+            // 为什么放这里而不是 App.init()：
+            // · init() 阶段 UIApplication.shared.alternateIconName 可能读不到真实桌面状态，
+            //   scene active 后系统已完成交接，读到的值才可靠；
+            // · 恢复动作会弹系统确认框，必须在窗口已可见时调用才稳妥；
+            // · 复用下面的 scenePhase 信号是本项目既有写法；方法内部有一次性标记 +
+            //   supportsAlternateIcons 保护，之后每次回前台重跑只是两次布尔判断，不会重复弹窗。
+            // 必须用 await：.task 闭包是非隔离的 @Sendable async，而迁移方法是 @MainActor。
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                await appearance.migrateToPrimaryIconIfNeeded()
+            }
             // 实时活动的前台循环（PRD §5.4 硬规则「仅前台」）：
             // · scenePhase == .active → 这个 task 开始跑，协调器每 60 秒评估一次
             //   （进窗口就启动 / 落地换文案 / 到点结束）；

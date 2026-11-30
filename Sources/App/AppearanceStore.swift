@@ -24,6 +24,10 @@ final class AppearanceStore: ObservableObject {
     /// 配色主题的持久化键（与深浅分开存：两者是正交的，一套主题 × 三种深浅都要能组合）
     static let themeStorageKey = "app.theme.id"
 
+    /// 一次性迁移标记：桌面上残留的备用图标是否已恢复为主图标。
+    /// 只写一次、永不清除 —— `setAlternateIconName(nil)` 每次调用都会弹系统确认框。
+    static let iconMigrationKey = "app.icon.migratedToPrimary"
+
     /// 真正参与 `objectWillChange` 的存储（对外只暴露 `mode`）
     @Published private var stored: AppearanceMode
 
@@ -58,28 +62,58 @@ final class AppearanceStore: ObservableObject {
     /// 只做三件事：写 `Theme.active`（全局 token 立刻改读新值）、落盘、发通知让 `RootView`
     /// 换 `.id` 重建子树。**不重建窗口** —— 深浅模式由 `preferredColorScheme` 单独管，
     /// 两者互不干扰，可以「暮紫 + 始终浅色」这样任意组合。
+    ///
+    /// **桌面图标不受本方法影响**：图标始终使用主图标（`AppIcon.appiconset` 已配好
+    /// light / dark / tinted 三种 luminosity 变体），随系统深浅自动切换。
+    /// 备用图标是静态 PNG，原生不支持深浅外观变体；用户已放弃"换肤联动彩色桌面图标"，
+    /// 因此这里不再调用 `setAlternateIconName`。老用户残留的备用图标由
+    /// `migrateToPrimaryIconIfNeeded()` 在 scene 首次 active 时一次性恢复。
     func selectTheme(_ id: String) {
         guard id != themeId else { return }
         themeId = id
         Theme.active = Theme.Palette.with(id: id)
         defaults.set(id, forKey: Self.themeStorageKey)
+    }
 
-        // 桌面图标联动是"附带动作"：换肤已经落盘，图标失败只记日志，绝不影响主题切换。
-        // 8 套配色全部走备用图标（包括 lime —— 主图标是单色白 FF，不是彩色青柠），
-        // 所以任何主题都不传 nil，行为一致；系统每次会弹确认框，这是用户明确接受的代价。
-        let iconName = "icon-\(Theme.Palette.with(id: id).id)"
-        // setAlternateIconName 必须主线程；从设置页点选已是主线程，这里再兜一层保险。
-        DispatchQueue.main.async {
-            // 模拟器 / 不支持备用图标的环境静默降级，不崩、不弹错误。
-            guard UIApplication.shared.supportsAlternateIcons else {
-                print("[AppearanceStore] alternate icons unsupported; skip icon switch")
-                return
+    /// 一次性迁移：把老用户桌面残留的静态备用图标恢复成主图标。
+    ///
+    /// 为什么需要：iOS 会记住用户上次选中的备用图标并跨冷启动保持。老用户桌面一直停在
+    /// 深色底备用图标上，不会随系统深浅变化；只有主动 `setAlternateIconName(nil)` 才能
+    /// 换回支持深浅变体的主图标。但该调用每次都会弹系统确认框，所以用 UserDefaults 标记
+    /// 保证**最多一次**。
+    ///
+    /// 为什么标 `@MainActor`：`UIApplication.shared.alternateIconName` 的读取与
+    /// `setAlternateIconName(_:)` 都是主线程 API；由 App 的 `.task(id: scenePhase)` 在
+    /// scene 进入 `.active` 时 `await` 调用（此时还能读到真实的 alternateIconName）。
+    @MainActor
+    func migrateToPrimaryIconIfNeeded() {
+        // 迁移标记已写过（无论上次成功失败）→ 直接返回，绝不再弹窗。
+        guard !defaults.bool(forKey: Self.iconMigrationKey) else { return }
+
+        // 模拟器 / 不支持备用图标的环境静默降级：写标记后退出，避免每次启动都走一遍。
+        guard UIApplication.shared.supportsAlternateIcons else {
+            defaults.set(true, forKey: Self.iconMigrationKey)
+            return
+        }
+
+        // 只有当前桌面确实是备用图标才需要恢复；本来就是主图标的用户不该被打扰。
+        guard UIApplication.shared.alternateIconName != nil else {
+            defaults.set(true, forKey: Self.iconMigrationKey)
+            return
+        }
+
+        // 先写标记做重入保护：`.task(id: scenePhase)` 每次回前台都会跑，
+        // 若 completion 延迟回调，第二次进来会再弹一次系统确认框。
+        defaults.set(true, forKey: Self.iconMigrationKey)
+        // 捕获 defaults 而非 self：completion 可能不在主线程，UserDefaults 本身线程安全，
+        // 且这样不会把 @MainActor 的实例带进非隔离的回调里。
+        let store = defaults
+        UIApplication.shared.setAlternateIconName(nil) { error in
+            if let error {
+                print("[AppearanceStore] restore primary icon failed: \(error.localizedDescription)")
             }
-            UIApplication.shared.setAlternateIconName(iconName) { error in
-                if let error {
-                    print("[AppearanceStore] setAlternateIconName(\(iconName)) failed: \(error.localizedDescription)")
-                }
-            }
+            // completion 里再写一次（幂等）：把"已尝试过、不再重试"无论成功失败都落定。
+            store.set(true, forKey: AppearanceStore.iconMigrationKey)
         }
     }
 
@@ -97,8 +131,9 @@ final class AppearanceStore: ObservableObject {
         // 启动即生效：不等设置页被打开，首帧就是用户上次选的那套
         Theme.active = Theme.Palette.with(id: savedTheme)
 
-        // 刻意不在这里调 setAlternateIconName：iOS 会记住用户上次选中的备用图标，
-        // 冷启动后桌面图标自动保持。这里再设一次会导致每次启动都弹系统确认框，
-        // 体验很差。图标只在用户主动点选主题时（selectTheme）才切换。
+        // 这里刻意不碰任何图标 API：桌面图标始终使用主图标，随系统深浅自动切换，
+        // 与主题色无关。且 App.init() 阶段读 UIApplication.shared.alternateIconName
+        // 拿到的可能不是真实桌面状态，恢复动作放到 scene 首次 active 后由
+        // migrateToPrimaryIconIfNeeded() 执行（一次性，标记见 iconMigrationKey）。
     }
 }
