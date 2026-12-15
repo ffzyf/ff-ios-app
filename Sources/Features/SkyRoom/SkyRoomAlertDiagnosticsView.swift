@@ -5,15 +5,15 @@ import UIKit
 
 // MARK: - 预警数据源诊断（R1 · AC1-5 / Q7）
 
-/// 预警区下方那行**低视觉权重**的诊断小字：接口、最近结果、请求/成功时刻、缓存兜底。
+/// 预警区下方那行**低视觉权重**的诊断小字：最近结果、缓存兜底。
 ///
 /// 为什么不新增一级卡片（架构 §1.1-4）：这是一条给「较真的人」核对用的元信息，
 /// 和 `SkyRoomSourceFooter` 同一处理原则 —— 一旦给它底板/标题/图标，它就从
 /// 「脚注」升格成「第六块卡」，用户会以为预警分两种数据来源。这里只用
 /// `Theme.textTertiary` 的小字，权重压到最低。
 ///
-/// 单一数据源：接口一栏固定 `Endpoint.alertsEndpointText`（预警只认这一条上游），
-/// 诊断区不出现第二个地址；「上次成功的时刻」也不会被写成「现在的数据」。
+/// 界面只展示最近结果与来源/复制提示，接口地址与请求/成功时刻等细节仍保留在
+/// `AlertDiagnostics` 与复制文本中；「上次成功的时刻」也不会被写成「现在的数据」。
 struct SkyRoomAlertDiagnosticsView: View {
 
     let diagnostics: AlertDiagnostics
@@ -25,37 +25,15 @@ struct SkyRoomAlertDiagnosticsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            // ① 接口：如实显示，不缩写、不隐藏
-            Text(diagnostics.endpoint)
+            // ① 最近结果：只显示结果本身，不展示接口地址与时刻细节
+            Text(resultSummary)
                 .font(SkyRoomMetrics.TextStyle.cardDetail(scale))
                 .foregroundStyle(Theme.textTertiary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .monospacedDigit()
 
-            // ② 最近结果 + 时刻 + 缓存头，逐项可缺（缺就整项不写，绝不补占位）
-            HStack(spacing: 8) {
-                Text("结果 " + diagnostics.lastResult)
-                    .foregroundStyle(Theme.textTertiary)
-                if let attempt = diagnostics.lastAttemptAt {
-                    Text("请求 " + Formatters.timeHHmm(attempt))
-                        .foregroundStyle(Theme.textTertiary)
-                }
-                if let success = diagnostics.lastSuccessAt {
-                    Text("成功 " + Formatters.timeHHmm(success))
-                        .foregroundStyle(Theme.textTertiary)
-                }
-                if let header = diagnostics.cacheHeader, !header.isEmpty {
-                    Text("缓存 " + header)
-                        .foregroundStyle(Theme.textTertiary)
-                }
-            }
-            .font(SkyRoomMetrics.TextStyle.cardDetail(scale))
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
-            .monospacedDigit()
-
-            // ③ 当前显示是否来自缓存兜底；复制反馈只在这行尾部短暂出现
+            // ② 当前显示是否来自缓存兜底；复制反馈只在这行尾部短暂出现
             HStack(spacing: 6) {
                 Text(diagnostics.cacheUsed ? "显示的是缓存" : "实时结果")
                     .foregroundStyle(Theme.textTertiary)
@@ -75,6 +53,15 @@ struct SkyRoomAlertDiagnosticsView: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(diagnostics.copyText)
         .accessibilityHint("点按或长按复制诊断信息")
+    }
+
+    /// 结果行的简洁文案：仅在 `lastResult` 明确为 `ok:true` 时显示「结果 OK」；
+    /// 失败/超时等如实显示原值，空值也不编造成功。
+    private var resultSummary: String {
+        let raw = diagnostics.lastResult.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty { return "结果 —" }
+        if raw.lowercased().hasPrefix("ok:true") { return "结果 OK" }
+        return "结果 " + raw
     }
 
     /// 复制整段诊断文本。时间格式、缺项省略全由 `AlertDiagnostics.copyText` 决定，

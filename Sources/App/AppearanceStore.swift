@@ -110,7 +110,11 @@ final class AppearanceStore: ObservableObject {
         let store = defaults
         UIApplication.shared.setAlternateIconName(nil) { error in
             if let error {
+                #if DEBUG
                 print("[AppearanceStore] restore primary icon failed: \(error.localizedDescription)")
+                #else
+                _ = error  // Release 下避免 "error 未使用" 编译警告
+                #endif
             }
             // completion 里再写一次（幂等）：把"已尝试过、不再重试"无论成功失败都落定。
             store.set(true, forKey: AppearanceStore.iconMigrationKey)

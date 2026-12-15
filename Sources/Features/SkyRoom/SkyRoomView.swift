@@ -465,12 +465,24 @@ struct SkyRoomView: View {
         return VStack(spacing: 4) {
             if hasReading {
                 if let temp = weather?.temp {
-                    Text("\(Int(temp))°")
+                    // 数字与度数符号拆开：容器只按数字宽度居中，`°` 用 overlay
+                    // 挂在右上角（不参与布局宽度），避免整体「数字+°」居中把数字推偏左。
+                    let digits = "\(Int(temp))"
+                    let fontSize = SkyRoomMetrics.TextStyle.heroTemperatureSize * frame.fontScale
+                    Text(digits)
                         .font(SkyRoomMetrics.TextStyle.heroTemperature(frame.fontScale))
                         .foregroundStyle(sky.ink)
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
+                        .overlay(alignment: .topTrailing) {
+                            Text("°")
+                                .font(SkyRoomMetrics.TextStyle.heroTemperature(frame.fontScale * 0.4))
+                                .foregroundStyle(sky.ink)
+                                .offset(x: fontSize * 0.16, y: fontSize * 0.08)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(digits)°")
                 }
                 if let phrase = conditionPhrase(weather) {
                     Text(phrase)
