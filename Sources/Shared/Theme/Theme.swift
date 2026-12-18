@@ -175,7 +175,9 @@ enum Theme {
     static let textBody = dyn(dark: "#E6EAF2", light: "#2A3947")
     /// 摘要、次级说明。浅色 6.2:1
     static let textSecondary = dyn(dark: "#A8B2C4", light: "#4F5F6E")
-    /// 时间、元信息、图注。浅色 4.7:1 —— 12pt 的底线，不再更浅
+    /// 时间、元信息、图注。实测：白卡 / secondaryBackground 上约 4.9:1，
+    /// 裸 bgBase 上只有约 4.3–4.4:1 —— 所以仅用于卡片之上；
+    /// 页面裸底的元信息改用 textSecondary（6.2:1）。token 值不动。
     static let textTertiary = dyn(dark: "#8A94A6", light: "#64727F")
 
     // MARK: - 状态色
@@ -446,8 +448,9 @@ extension Theme.Palette {
     /// ★ 暮金 —— 5.7.0 新默认。日晕金取自太阳本身，深靛夜空是它唯一的背景。
     ///
     /// 对比度自查（WCAG 相对亮度）：深 `#F2C879` 面 + `#1A1206` 字 ≈ 9.6:1；
-    /// 浅 `#A8761C` 面 + `#FFFFFF` 字 ≈ 5.1:1。金面一律配深字 ——
-    /// 白字在金面上只有约 2:1，会糊，这是 sakura / ember 用过的同一条道理。
+    /// 浅 `#A8761C` 面 + `#1A1206` 字 ≈ 4.65:1。金面一律配深字 ——
+    /// 旧注释写"浅面 + `#FFFFFF` 字 ≈ 5.1:1"是笔误：白字实测只有 3.98:1，
+    /// 低于 13pt 正文 4.5:1 的门槛；浅金面改配深字，与 sakura / ember 同一条道理。
     static let dusk = Theme.Palette(
         id: "dusk", name: "暮金",
         bgBase: ("#0A0E1A", "#F5F2EA"),
@@ -457,7 +460,7 @@ extension Theme.Palette {
         scrim: (("#000000", 0.50), ("#1A1206", 0.28)),
         lime: ("#F2C879", "#A8761C"),
         limeInk: ("#F2C879", "#8A5F14"),
-        onLime: ("#1A1206", "#FFFFFF"),
+        onLime: ("#1A1206", "#1A1206"),
         limeBright: ("#FFE0A3", "#D9A94F"),
         limeDeep: ("#C99B45", "#7A5210"),
         limeGlow: (("#F2C879", 0.38), ("#A8761C", 0.16)),

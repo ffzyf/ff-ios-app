@@ -296,7 +296,7 @@ private struct AIChatTopBar: View {
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(Typography.captionXS)
                     .foregroundStyle(Theme.textTertiary)
             }
             .padding(.horizontal, 13)

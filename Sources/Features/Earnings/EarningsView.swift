@@ -256,6 +256,9 @@ struct EarningsView: View {
                             .background {
                                 Circle().fill(Theme.glassFill)
                             }
+                            // tapTarget 必须挂在 Button label 内部：overlay 成为 Button 子视图，
+                            // 点击沿响应链冒泡到 action（挂外层会被 clear overlay 截获 hit-test）。
+                            .tapTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("瓜分计算")
@@ -271,6 +274,8 @@ struct EarningsView: View {
                             .background {
                                 Circle().fill(Theme.glassFill)
                             }
+                            // 同上：tapTarget 只扩大命中区到 44pt，32pt 视觉尺寸不变。
+                            .tapTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("刷新收益")

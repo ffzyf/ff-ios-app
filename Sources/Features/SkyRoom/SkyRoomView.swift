@@ -516,6 +516,24 @@ struct SkyRoomView: View {
         // 光靠色差读不住。柔和暗影是主流天气 App 的通行做法（把文字从背景里"拎"出来，
         // 不改字色，于是换档时字色不用跟着跳）。
         .shadow(color: .black.opacity(0.24), radius: 20, y: 2)
+        // C1 可访问性 scrim（主理人裁决）：`sky.ink` 是固定白，104pt 大字在 sunrise / day
+        // 亮天色档只有 1.25–2.44:1，低于大字 3:1 门槛。在文字区背后叠一层局部黑幕：
+        // 顶部 0.42 使 `#F5F8FF` 大字在最差亮天色档（sunrise/day 地平线）约 3.6:1，
+        // 过 3:1 门槛；底部保留 0.10 做渐层过渡、维持自然观感。这是可访问性补偿，
+        // 不改变 sky.top / horizon / ground / edge 任何物理色 hex，
+        // 也不触碰"数字独立 Text + ° overlay"的居中结构。scrim 走 .background 贴在文字区尺寸上、圆角跟随，且不吃点击。
+        .background {
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.42), location: 0),
+                    .init(color: .black.opacity(0.10), location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .allowsHitTesting(false)
+        }
     }
 
     /// 天气现象：服务端中文描述优先，缺了才用八档视觉类型的中性名

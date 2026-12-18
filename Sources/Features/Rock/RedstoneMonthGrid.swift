@@ -158,7 +158,7 @@ struct RedstoneMonthGrid: View {
             if let day = day {
                 dots(day: day)
                 Text(shortMap(day.map))
-                    .font(.system(size: 9, weight: .medium))
+                    .font(Typography.captionXS)
                     .foregroundStyle(Theme.textTertiary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -198,7 +198,7 @@ struct RedstoneMonthGrid: View {
                 }
                 if day.times.count > 2 {
                     Text("+\(day.times.count - 2)")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(Typography.captionXS)
                         .foregroundStyle(Theme.textTertiary)
                 }
             }

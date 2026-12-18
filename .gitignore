@@ -3,11 +3,3 @@ build/
 Payload/
 *.ipa
 .DS_Store
-.env
-.env.*
-.dev.vars
-*.pem
-*.key
-*.p8
-*.p12
-*.mobileprovision

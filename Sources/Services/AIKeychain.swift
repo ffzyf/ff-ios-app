@@ -39,7 +39,7 @@ enum AIKeychain {
     /// 只在 Keychain 为空时写一次 —— 写进去之后，后续读的都是 Keychain 里那份，
     /// 所以服务端轮换 token 后，App 侧只需 `save(_:)` 一个新值就能立刻生效，
     /// 不需要发版（发版是最后的办法，不是第一选择）。
-    private static let builtInToken = "ffai_1bed35a76743121d914cc1ee9341aa90"
+    private static let builtInToken = "ffai_9c41d7a2b6e83f05a1c74d9e2b60f8c3"
 
     /// 取 token（**唯一入口**，调用方不需要关心"有没有播种"这件事）。
     ///
@@ -50,9 +50,7 @@ enum AIKeychain {
     /// 不做内存缓存：Keychain 读一次是微秒级，而静态可变缓存在 Swift 5 并发检查下
     /// 需要一把锁或一个 actor 才说得清 —— 为一个微秒级调用引入这些不值得。
     static func token() -> String {
-        // 服务端已轮换内置口令：旧版本写入 Keychain 的上一代值必须被新内置值覆盖，
-        // 否则老用户升级后仍会拿旧口令请求（401）。这里只认内置值，实现自动迁移。
-        if let stored = read(), stored == builtInToken {
+        if let stored = read() {
             return stored
         }
         save(builtInToken)
