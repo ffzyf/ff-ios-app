@@ -5,12 +5,18 @@ import UIKit
 
 /// 当日录入（点月历某一格弹出来的 sheet）。
 ///
-/// 四个字段：时长（分钟）/ ACU / 观看人数 / 备注 —— 与契约 `dayKeys` 逐字对应。
+/// 两个用户可见字段：**时长（分钟）** + **备注**。ACU 与观看人数已从录入移除，
+/// 只在契约里兼容保留（保存时固定传 0）。
+/// 有效判定只看时长（服务端 `min ≥ cfg.minMinute` 即有效），端侧**不做判定计算**，
+/// 页面只渲染服务端返回的 `summary`。
 /// 保存走 `LiveCheckinStore.saveDay`（带 `requestId` 幂等 + `updatedAt` 乐观锁），
 /// 删除走 `deleteDay`。保存成功即关闭，页面靠 `store.view` 的更新重绘 —— 本页不拼任何数字。
 ///
 /// 一个容易踩的点：服务端 `min == 0` 的语义是「这一天没播」= 删掉这条记录。
 /// 所以「保存」时如果时长留空或填 0，效果与「删除」相同 —— 这里在字段下写了提示，不让用户意外。
+///
+/// 空白日（还没填的那一天）打开时时长预填 `cfg.minMinute` —— 有效判定只看时长，
+/// 所以用户直接点「保存」就是一条有效打卡（一键打卡）。
 struct LiveCheckinDaySheet: View {
 
     let date: String
@@ -19,13 +25,14 @@ struct LiveCheckinDaySheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var minText: String = ""
-    @State private var acuText: String = ""
-    @State private var viewersText: String = ""
     @State private var noteText: String = ""
     @State private var localError: String?
     @State private var isSaving: Bool = false
     /// 只回填一次：`onAppear` 可能在重新出现时再触发，那时用户已经在打字了
     @State private var didPrefill: Bool = false
+
+    /// 拿不到 `cfg.minMinute`（还没读到这份月数据 / 服务端给的是 0）时的兜底值
+    private static let fallbackMinute: Int = 60
 
     /// 显式 init（不碰 Store）：本 View 的存储属性全是私有 `@State` / `@ObservedObject`，
     /// 走 memberwise init 会被降级成 `private`。字段回填放在 `onAppear` —— 与
@@ -68,15 +75,23 @@ struct LiveCheckinDaySheet: View {
         .onAppear(perform: prefill)
     }
 
-    /// 把这一天已有的值填进输入框（没有记录就留空）
+    /// 把这一天已有的值填进输入框；**没有记录（空白日）时时长预填 `cfg.minMinute`**
+    /// —— 有效判定只看时长，直接点保存就是一条有效打卡（一键打卡）。
     private func prefill() {
         guard didPrefill == false else { return }
         didPrefill = true
-        guard let day = store.view?.days[date] else { return }
+        guard let day = store.view?.days[date] else {
+            minText = String(defaultMinute)
+            return
+        }
         minText = String(day.min)
-        acuText = LiveCheckinNumber.inputText(day.acu)
-        viewersText = String(day.viewers)
         noteText = day.note
+    }
+
+    /// 空白日预填的分钟数：取服务端那份 `cfg.minMinute`，拿不到（或为 0）才退回通用默认值
+    private var defaultMinute: Int {
+        let configured = store.view?.cfg.minMinute ?? 0
+        return configured > 0 ? configured : LiveCheckinDaySheet.fallbackMinute
     }
 
     // MARK: - 头部
@@ -108,8 +123,6 @@ struct LiveCheckinDaySheet: View {
         GlassCard {
             VStack(alignment: .leading, spacing: Spacing.cardGap) {
                 labelledField("时长（分钟）", text: $minText, keyboard: .numberPad, placeholder: "0")
-                labelledField("平均 ACU", text: $acuText, keyboard: .decimalPad, placeholder: "0")
-                labelledField("观看人数", text: $viewersText, keyboard: .numberPad, placeholder: "0")
                 VStack(alignment: .leading, spacing: 4) {
                     Text("备注")
                         .font(Typography.captionXS)
@@ -204,33 +217,14 @@ struct LiveCheckinDaySheet: View {
             minValue = parsed
         }
 
-        var acuValue = 0.0
-        let acuRaw = acuText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if acuRaw.isEmpty == false {
-            guard let parsed = LiveCheckinMoney.double(fromText: acuRaw) else {
-                localError = "平均 ACU 要填不小于 0 的数字"
-                return
-            }
-            acuValue = parsed
-        }
-
-        var viewersValue = 0
-        let viewersRaw = viewersText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if viewersRaw.isEmpty == false {
-            guard let parsed = LiveCheckinMoney.int(fromText: viewersRaw) else {
-                localError = "观看人数要填非负整数"
-                return
-            }
-            viewersValue = parsed
-        }
-
         let note = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
 
         Haptics.light()
         isSaving = true
         Task {
+            // 契约兼容：ACU / 观看人数已从录入移除，固定传 0（Store 方法签名保持不变）
             let ok = await store.saveDay(
-                date: date, min: minValue, acu: acuValue, viewers: viewersValue, note: note
+                date: date, min: minValue, acu: 0, viewers: 0, note: note
             )
             isSaving = false
             if ok {

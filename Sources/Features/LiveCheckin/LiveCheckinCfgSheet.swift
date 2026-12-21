@@ -5,8 +5,10 @@ import UIKit
 
 /// 活动配置面板（整份 cfg 表单，一次 `PUT /{month}/cfg`）。
 ///
-/// 字段与契约 `cfgKeys` 一一对应：`enabled` / `minMinute` / `minAcu` / `weeklyTiers` /
+/// 字段与契约 `cfgKeys` 一一对应：`enabled` / `minMinute` / `weeklyTiers` /
 /// `myFansTier` / `poolTiers` / `expectedJoiners` / `diligenceTiers` / `minDays` / `myRank` / `note`。
+/// 另一个契约键 `minAcu` **已从表单移除**（有效判定只看时长），但整份提交会把它原样
+/// 传回（初值来自服务端那份 cfg）—— 否则整份替换会把这个字段冲成默认值。
 ///
 /// **金额输入以「元」展示，提交时 `×100` 四舍五入转分**（唯一一处这样的换算，
 /// 走 `LiveCheckinMoney`；页面展示的金额仍然只走 `EarningsMoney.formatCents(_:)`）。
@@ -114,10 +116,8 @@ struct LiveCheckinCfgSheet: View {
                     }
                     .tint(Theme.lime)
 
-                    HStack(spacing: 10) {
-                        labelledField("最低时长（分钟）", text: $draft.minMinuteText, keyboard: .numberPad)
-                        labelledField("最低 ACU", text: $draft.minAcuText, keyboard: .decimalPad)
-                    }
+                    // 最低 ACU 已从表单移除（有效判定只看时长）；这一行现在是整宽的一个输入框
+                    labelledField("最低时长（分钟）", text: $draft.minMinuteText, keyboard: .numberPad)
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text("我的粉丝档")
@@ -488,7 +488,8 @@ private struct CfgDraft {
 
     var enabled: Bool
     var minMinuteText: String
-    var minAcuText: String
+    /// 表单里已不再编辑，但整份提交时要原样传回（服务端整份替换语义），所以照 cfg 值透传
+    var minAcu: Double
     var myFansTier: String
     var weeklyRows: [WeeklyRow]
     var poolRows: [PoolRow]
@@ -501,7 +502,7 @@ private struct CfgDraft {
     init(cfg: LiveCheckinCfg) {
         self.enabled = cfg.enabled
         self.minMinuteText = String(cfg.minMinute)
-        self.minAcuText = LiveCheckinNumber.inputText(cfg.minAcu)
+        self.minAcu = cfg.minAcu
         self.myFansTier = cfg.myFansTier
         self.weeklyRows = cfg.weeklyTiers.map { tier in
             WeeklyRow(
@@ -534,9 +535,6 @@ private struct CfgDraft {
     func build() -> (cfg: LiveCheckinCfg?, error: String?) {
         guard let minMinute = LiveCheckinMoney.int(fromText: minMinuteText) else {
             return (nil, "最低时长要填非负整数（分钟）")
-        }
-        guard let minAcu = LiveCheckinMoney.double(fromText: minAcuText) else {
-            return (nil, "最低 ACU 要填不小于 0 的数字")
         }
 
         var weeklyTiers: [LiveCheckinWeeklyTier] = []
@@ -613,7 +611,7 @@ private struct CfgDraft {
         let cfg = LiveCheckinCfg(
             enabled: enabled,
             minMinute: minMinute,
-            minAcu: minAcu,
+            minAcu: self.minAcu,
             weeklyTiers: weeklyTiers,
             myFansTier: myFansTier,
             poolTiers: poolTiers,

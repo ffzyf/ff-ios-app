@@ -6,8 +6,9 @@ import SwiftUI
 /// **月份切换 → 月历 → 当日录入（sheet）→ 汇总卡 → 三赛道卡 → 操作（写入收益 / 导出 / 配置）**。
 ///
 /// 四条数据纪律：
-/// 1. **端侧零计算**：有效天数 / 总时长 / 平均 ACU / 预计收益 / 三条赛道的达标判定，
-///    全部来自服务端 `summary`；页面只做"取哪个数、怎么排版"；
+/// 1. **端侧零计算**：有效天数 / 总时长 / 预计收益 / 三条赛道的达标判定，
+///    全部来自服务端 `summary`；页面只做"取哪个数、怎么排版"（有效只看时长，
+///    端侧不按 ACU / 观看人数做任何判定）；
 /// 2. 金额一律 `EarningsMoney.formatCents(_:)`（全工程唯一入口），`nil` 显示「—」；
 /// 3. 断网时 `store.isOffline` 会亮「离线数据，可能非最新」角标，**不清空**已上屏的内容；
 /// 4. 写操作走 sheet：保存成功即关闭，页面靠 `store.view` 的更新重绘（本地不拼数据）。
@@ -423,7 +424,6 @@ struct LiveCheckinView: View {
                 LazyVGrid(columns: twoColumns, spacing: Spacing.cardGap) {
                     statBlock(title: "有效天数", value: "\(summary.validDays) 天")
                     statBlock(title: "总时长", value: minutesText(summary.totalMinutes))
-                    statBlock(title: "平均 ACU", value: LiveCheckinNumber.displayText(summary.avgAcu))
                     statBlock(
                         title: "预计总收益",
                         value: EarningsMoney.formatCents(summary.totalEstimateCent),
