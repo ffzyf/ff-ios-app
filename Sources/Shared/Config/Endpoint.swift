@@ -202,6 +202,53 @@ enum Endpoint {
         return briefBase + alertsPath
     }
 
+    // MARK: - 快手开播打卡（`/api/v1/live-checkin/*`）
+    //
+    // 与收益工作台**同站**（`rockBase`）：服务端 Functions 在 `site/functions/api/v1/live-checkin/`，
+    // 读写的是同一份 `EARNINGS_KV`，鉴权也是同一套 `ce_auth` 会话（凭证由 `EarningsAuth` 持有）。
+    // 换域名时这里一个字都不用改（只改上面「站点根」那 4 行）。
+    //
+    // 路径形状：月份是路径段（`/2026-10`），日期是再下一段（`/2026-10/days/2026-10-03`），
+    // 每个动态段都过 `escapedPathComponent` —— 边界不猜（一个带 `/` 的脏参数会静默打到别的接口上）。
+
+    /// 打卡接口前缀
+    static let liveCheckinPath = "/api/v1/live-checkin"
+
+    /// 月视图：`GET /{YYYY-MM}`
+    static func liveCheckinMonthPath(_ month: String) -> String {
+        return liveCheckinPath + "/" + escapedPathComponent(month)
+    }
+
+    /// 单日写入 / 删除：`PUT` / `DELETE /{YYYY-MM}/days/{date}`
+    static func liveCheckinDayPath(_ month: String, _ date: String) -> String {
+        return liveCheckinMonthPath(month) + "/days/" + escapedPathComponent(date)
+    }
+
+    /// 批量写入：`PUT /{YYYY-MM}/days`
+    static func liveCheckinDaysPath(_ month: String) -> String {
+        return liveCheckinMonthPath(month) + "/days"
+    }
+
+    /// 保存整份配置：`PUT /{YYYY-MM}/cfg`
+    static func liveCheckinCfgPath(_ month: String) -> String {
+        return liveCheckinMonthPath(month) + "/cfg"
+    }
+
+    /// 只要汇总：`GET /{YYYY-MM}/summary`
+    static func liveCheckinSummaryPath(_ month: String) -> String {
+        return liveCheckinMonthPath(month) + "/summary"
+    }
+
+    /// 写入收益账本：`POST /{YYYY-MM}/commit`
+    static func liveCheckinCommitPath(_ month: String) -> String {
+        return liveCheckinMonthPath(month) + "/commit"
+    }
+
+    /// 导出 CSV：`GET /{YYYY-MM}/export.csv`（**需要 `ce_auth`**，所以 App 内是带 Cookie 下载后分享）
+    static func liveCheckinExportPath(_ month: String) -> String {
+        return liveCheckinMonthPath(month) + "/export.csv"
+    }
+
     // MARK: - 构造
 
     /// 统一的 URL 构造入口。`query` 为空时不写 `queryItems`，

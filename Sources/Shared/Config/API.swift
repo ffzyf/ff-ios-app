@@ -473,4 +473,60 @@ enum API {
     static func aiSearchConfig() -> URL? {
         return Endpoint.url(base: briefHost, path: Endpoint.aiSearchConfigPath)
     }
+
+    // MARK: - 快手开播打卡（`/api/v1/live-checkin/*`）
+    //
+    // 与 `earnings()` **同一个 `rockBase`、同一套 `ce_auth` 会话**（服务端读的是同一份
+    // `EARNINGS_KV`）。本层与其它模块分工一致：只拼地址，
+    // 请求方法 / Cookie / body / 错误映射全部由 `LiveCheckinStore` 负责。
+    //
+    // 月份与日期都拼在**路径**里（不是 query）—— 与后端路由 `/api/v1/live-checkin/{month}/…`
+    // 逐字一致；`Endpoint` 里那组 `liveCheckin*Path` 已经做过百分号转义。
+
+    /// 月视图：`GET /api/v1/live-checkin/{YYYY-MM}`
+    static func liveCheckinMonth(_ month: String) -> URL? {
+        return Endpoint.url(base: Endpoint.rockBase, path: Endpoint.liveCheckinMonthPath(month))
+    }
+
+    /// 单日写入（`PUT`）/ 删除（`DELETE`）：`/api/v1/live-checkin/{month}/days/{date}`。
+    ///
+    /// `query` 只给 DELETE 用：`requestId` / `updatedAt` 可以走 query
+    /// （服务端 `pickRequestId(body, url)` / `pickUpdatedAt(body, url)` 两处都读），
+    /// 这样 DELETE 不必带 body —— 带 body 的 DELETE 在中间层被丢掉的概率并不为零。
+    static func liveCheckinDay(_ month: String, _ date: String, query: [URLQueryItem] = []) -> URL? {
+        return Endpoint.url(
+            base: Endpoint.rockBase,
+            path: Endpoint.liveCheckinDayPath(month, date),
+            query: query
+        )
+    }
+
+    /// 批量写入：`PUT /api/v1/live-checkin/{month}/days`
+    static func liveCheckinDays(_ month: String) -> URL? {
+        return Endpoint.url(base: Endpoint.rockBase, path: Endpoint.liveCheckinDaysPath(month))
+    }
+
+    /// 保存整份配置：`PUT /api/v1/live-checkin/{month}/cfg`
+    static func liveCheckinCfg(_ month: String) -> URL? {
+        return Endpoint.url(base: Endpoint.rockBase, path: Endpoint.liveCheckinCfgPath(month))
+    }
+
+    /// 只读汇总：`GET /api/v1/live-checkin/{month}/summary`
+    static func liveCheckinSummary(_ month: String) -> URL? {
+        return Endpoint.url(base: Endpoint.rockBase, path: Endpoint.liveCheckinSummaryPath(month))
+    }
+
+    /// 写入收益账本：`POST /api/v1/live-checkin/{month}/commit`
+    static func liveCheckinCommit(_ month: String) -> URL? {
+        return Endpoint.url(base: Endpoint.rockBase, path: Endpoint.liveCheckinCommitPath(month))
+    }
+
+    /// 导出 CSV：`GET /api/v1/live-checkin/{month}/export.csv`。
+    ///
+    /// 该端点**要 `ce_auth`**（服务端先鉴权再碰数据），所以不能直接丢给 Safari 打开 ——
+    /// 浏览器里没有会话 Cookie，会拿到 401 JSON。App 的用法是带 Cookie 下载成临时文件再分享
+    /// （见 `LiveCheckinStore.downloadExport()`）。
+    static func liveCheckinExport(_ month: String) -> URL? {
+        return Endpoint.url(base: Endpoint.rockBase, path: Endpoint.liveCheckinExportPath(month))
+    }
 }

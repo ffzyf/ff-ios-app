@@ -35,6 +35,8 @@ struct MoreView: View {
     @State private var showsMonitor: Bool = false
     @State private var showsSettings: Bool = false
     @State private var showsAbout: Bool = false
+    /// 快手开播打卡（全屏页）：与收益工作台同一个 `ce_auth` 会话，所以与「收益」同组排在一起
+    @State private var showsLiveCheckin: Bool = false
     /// 5.1.2 · R5：小组件调试面板（唯一呈现点，DESIGN-RULES §4 / Q3）
     @State private var showsWidgetDebug: Bool = false
     /// 滚动偏移保活（B3）：由 RootView 持有字典并作为 Binding 注入。
@@ -101,6 +103,10 @@ struct MoreView: View {
         // 推送监控：批次 4 已落地为原生页（两张版本卡 + 立即检查 + 时段说明）
         .fullScreenCover(isPresented: $showsMonitor) {
             MonitorView()
+        }
+        // 快手开播打卡：全屏接管（里面有月历、表单与配置面板，底部 Tab 栏不该参与）
+        .fullScreenCover(isPresented: $showsLiveCheckin) {
+            LiveCheckinView()
         }
         .sheet(isPresented: $showsSettings) {
             SettingsView()
@@ -212,6 +218,15 @@ struct MoreView: View {
                     title: "收益"
                 ) {
                     onOpenEarnings()
+                }
+
+                // 快手开播打卡：读的是收益工作台同一份 KV、同一套 `ce_auth` 会话，
+                // 所以紧跟在「收益」后面（这两行是同一个数据源的两个入口）
+                MoreRow(
+                    icon: "play.rectangle",
+                    title: "快手开播打卡"
+                ) {
+                    showsLiveCheckin = true
                 }
 
                 MoreRow(
