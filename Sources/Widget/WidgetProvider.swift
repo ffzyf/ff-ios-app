@@ -230,7 +230,13 @@ enum WidgetFetch {
         let home = await HomeCoordinate.resolved()
         guard let url = API.weather(lat: home?.lat, lon: home?.lon) else { return nil }
         guard let response = await get(WeatherNow.self, url: url, timeout: 8) else { return nil }
-        return response.ok ? response : nil
+        guard response.ok else { return nil }
+        // 把接口的日出日落灌进 `SunClock`（最高优先级来源）：小组件的 `SunClock.phase` /
+        // `sunMark` / 边界表全部经 `SunClock.times(on:)`，不灌就还是本地模型值。
+        // 非法/缺失时 `applyWeatherSunTimes` 自己清空并退回模型，这里不用判 ——
+        // 与 App 的 `WeatherStore.current.didSet` 是同一处逻辑的两个进程入口。
+        SunClock.applyWeatherSunTimes(sunrise: response.sunriseDate, sunset: response.sunsetDate)
+        return response
     }
 
     /// 拉一次分钟级降水（`GET /api/app/minutely`，匿名只读）。

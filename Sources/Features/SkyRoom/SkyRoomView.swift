@@ -1,4 +1,5 @@
 import Combine
+import CoreLocation   // `location.coordinate` 是 CLLocationCoordinate2D（日落现算要用它的经纬度）
 import SwiftUI
 
 /// 沉浸式「天光室」——3.14.0 按《iOS 端设计报告 v3 定版》（用户提供，视觉基准
@@ -1021,13 +1022,30 @@ struct SkyRoomView: View {
     // MARK: - 天气时刻（hero 行与天光卡共用）
 
     /// 今天的日出日落：优先天气接口的实际时刻（`WeatherNow.sunriseDate`），
-    /// 缺了回落 `SunClock`（±3 分钟）。给的是**今天**这一对 —— 夜里天光卡的
+    /// 缺了按坐标现算（`SunClock`，±3 分钟）。给的是**今天**这一对 —— 夜里天光卡的
     /// 游标停在端点、倒计时显示「已日落 / 距日出」，语义都是自洽的。
+    ///
+    /// 坐标优先级（天气缺了那一路就是本页自家坐标，不再信任"某个默认城市"）：
+    /// 1. 天气接口的 `sunrise` / `sunset`；
+    /// 2. **本次定位** `location.coordinate`（`LocationStore.shared`，最新一次定位）——
+    ///    比 `HomeCoordinate` 缓存新，不会出现"缓存还是旧城市"的偏差；
+    /// 3. `HomeCoordinate` 缓存（`SunClock.times(on:)` 默认参数 → `SunClock.defaultCoordinate`）；
+    /// 4. 北京常量（`SunClock` 内部最后回落）。
+    ///
+    /// 为什么必须显式传本次定位：2026-12-25 登封（34.45/113.02）那天天气请求 transport 失败
+    /// 导致 `weatherNow == nil`，落到写死北京的 39.90/116.41 → 日落算成 16:49（真实 17:23），
+    /// 偏早 34 分钟，15:39 就被判成「日落」。
     private func sunTimes(now: Date) -> (sunrise: Date, sunset: Date)? {
         let sunrise = weatherNow?.sunriseDate
         let sunset = weatherNow?.sunsetDate
         if let sunrise, let sunset {
             return (sunrise, sunset)
+        }
+        if let coordinate = location.coordinate,
+           SunClock.isValidCoordinate(lat: coordinate.latitude, lon: coordinate.longitude) {
+            return SunClock.times(on: now,
+                                  latitude: coordinate.latitude,
+                                  longitude: coordinate.longitude)
         }
         return SunClock.times(on: now)
     }

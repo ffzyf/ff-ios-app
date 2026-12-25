@@ -83,7 +83,18 @@ final class WeatherStore: ObservableObject {
     private static let coordinateTolerance: Double = 0.05
 
     /// 最近一次成功拿到的天气。nil = 从来没成功过（首次安装 / 一直断网）
-    @Published private(set) var current: WeatherNow?
+    ///
+    /// `didSet` 是**唯一的**灌入点：天气的日出日落是 `SunClock` 的最高优先级来源
+    /// （用户要求"必须优先用 API 数据，模型只做兜底"）。三条写入路径（新响应 /
+    /// 磁盘恢复 / 坐标变化清成 nil）都会经过这里，所以 `phase` / `deadline` / `sunMark`
+    /// 与所有页面自动跟上接口值（跨天失效由 `SunClock` 的 `dayKey` 判定负责）。
+    /// 注意 `didSet` 在 `current = nil` 时也会跑：传 nil → 清空 override → 退回本地模型。
+    @Published private(set) var current: WeatherNow? {
+        didSet {
+            SunClock.applyWeatherSunTimes(sunrise: current?.sunriseDate,
+                                          sunset: current?.sunsetDate)
+        }
+    }
 
     /// 请求在飞（UI 据此转圈，同时防连点 —— 快速切页不该打出三次同样的请求）
     @Published private(set) var isLoading: Bool = false

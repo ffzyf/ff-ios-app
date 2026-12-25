@@ -118,12 +118,19 @@ struct SunTimesOverride: Equatable {
                 SunTimesCachePayload(dayKey: dayKey, sunrise: sunrise, sunset: sunset, savedAt: now),
                 key: WidgetSnapshot.skylightSunTimesKey
             )
+            // 同一份值也灌给 `SunClock`：小组件的 `phase` / `sunMark` 走 `SunClock.times(on:)`，
+            // 只覆盖显示值会让「现在是哪一档」还是本地模型算的。
+            SunClock.applyWeatherSunTimes(sunrise: sunrise, sunset: sunset)
             return override
         }
 
         if let cached = WidgetSnapshot.load(SunTimesCachePayload.self, key: WidgetSnapshot.skylightSunTimesKey),
            cached.dayKey == dayKey {
-            return SunTimesOverride(dayKey: cached.dayKey, sunrise: cached.sunrise, sunset: cached.sunset)
+            let override = SunTimesOverride(dayKey: cached.dayKey, sunrise: cached.sunrise, sunset: cached.sunset)
+            // 这一轮天气没拿到（失败 / 字段缺省）但缓存就是今天的：显示用缓存，
+            // 阶段也要用同一份，否则画面对得上、时段判定退回模型。
+            SunClock.applyWeatherSunTimes(sunrise: override.sunrise, sunset: override.sunset)
+            return override
         }
 
         return nil
@@ -353,6 +360,10 @@ enum SkyLightWeatherFeed {
             // 裸 `JSONDecoder()` 解不开（会把整个响应判成坏数据）。
             let now = try WidgetJSON.decoder.decode(WeatherNow.self, from: data)
             guard now.ok else { return nil }
+            // 与 App 的 `WeatherStore.current.didSet` 同源：接口的日出日落在 `SunClock` 里
+            // 优先级最高（用户要求"必须优先用 API，模型只兜底"）。不灌的话，本函数返回的
+            // weather 只驱动显示值（`SunTimesOverride`），`phase` / `sunMark` 仍是模型值。
+            SunClock.applyWeatherSunTimes(sunrise: now.sunriseDate, sunset: now.sunsetDate)
             return now
         } catch {
             return nil

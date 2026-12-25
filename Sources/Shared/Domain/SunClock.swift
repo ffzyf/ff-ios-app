@@ -25,18 +25,107 @@ enum SkyPhase: String, CaseIterable {
 /// 从 04:46 到 07:32 跨了近 3 小时），写死的话入冬就全错。用赤纬 + 时角的简化式，
 /// 误差在 ±3 分钟内 —— 对"背景色该是橙还是紫"这个精度需求绰绰有余。
 ///
-/// 默认坐标取北京（用户在用的时区）：经度参与"太阳正午"修正，
-/// 所以西边城市会自然晚一些，不需要每处都传参。
+/// 默认坐标取**用户真实位置**（`defaultCoordinate`）：`HomeCoordinate` 缓存里上次上报的坐标，
+/// 没有合法值才回落到北京。
+///
+/// 为什么不能写死北京：经度虽然参与"太阳正午"修正（西边城市自然晚一些），但**纬度**直接决定
+/// 时角 —— 写死 39.90/116.41 时，登封（34.45/113.02）在 2026-12-25 会被算成
+/// 日出 07:39 / 日落 16:49，真实是 07:32 / 17:23：**日落偏早 34 分钟**，
+/// 15:39 就被判成 `.sunset`（太阳还挂在天上）。默认值必须来自用户自己的坐标。
 enum SunClock {
 
-    /// 北京（朝阳）坐标
+    /// 北京坐标 —— 现在**只作最后回落**（`HomeCoordinate` 也没有合法坐标时）。
+    /// 名字与「北京常量」这层身份保留：历史文档与回落路径都指向它。
     static let latitude: Double = 39.9042
     static let longitude: Double = 116.4074
 
+    /// 坐标合法性：有限、在经纬度范围内、且不是 `(0, 0)`。
+    ///
+    /// `(0, 0)` 单独排除：那是几内亚湾，CoreLocation 刚启动时偶尔给这个空值，
+    /// 拿它算出来的日出日落还不如北京 —— 宁可回落也不要算出一个假太阳。
+    static func isValidCoordinate(lat: Double, lon: Double) -> Bool {
+        guard lat.isFinite, lon.isFinite else { return false }
+        guard (-90.0...90.0).contains(lat), (-180.0...180.0).contains(lon) else { return false }
+        return !(lat == 0 && lon == 0)
+    }
+
+    /// 默认坐标：优先用户真实位置（`HomeCoordinate.cached()`，App 与 Widget 共享），
+    /// 没有或非法才回落到北京（`latitude` / `longitude`）。
+    ///
+    /// 单点地面向所有调用方：`times(on:latitude:longitude:)` 的默认参数、
+    /// `phase(at:)` / `sunMark(at:on:)` / `sunPosition(at:on:)` / `window(of:on:)` /
+    /// `deadline(at:)` 全部经它取坐标，所以修一处即全修。
+    static var defaultCoordinate: (lat: Double, lon: Double) {
+        if let cached = HomeCoordinate.cached(),
+           isValidCoordinate(lat: cached.lat, lon: cached.lon) {
+            return (lat: cached.lat, lon: cached.lon)
+        }
+        return (lat: latitude, lon: longitude)
+    }
+
+    // MARK: - 天气接口的日出日落（最高优先级）
+
+    /// 最近一次由天气接口下发的「今天」的日出日落。
+    ///
+    /// 三级优先级（用户原话：「**必须要优先使用 API 天气的数据，不研究 app 自己模型！
+    /// 自己的模型不准确！！！**」）：
+    /// 1. **API 天气的日出日落**（本存储）—— 接口是实测/预报值，登封 2026-12-25 是 07:32/17:23；
+    /// 2. 本地天文模型（坐标取 `defaultCoordinate`：真实位置 → 北京）—— 同一天是 07:37/17:19，
+    ///    ±3 分钟的简化式，只做「没有网络数据」时的兜底；
+    /// 3. 北京常量 —— 连坐标都没有时的最后回落。
+    ///
+    /// 为什么存一份静态值而不是让调用方层层传参：`phase(at:)` / `deadline(at:)` / `sunMark` /
+    /// `window` / `sunPosition` 与几十处调用点都是「只给时刻」的 1 参签名，挨个改签名
+    /// 既容易漏、也会把天气依赖铺进纯函数层。这里是唯一入口，改一处全局生效。
+    ///
+    /// 这是一份**全局可变状态**（App 与 Widget 进程各一份），所以用 `NSLock` 保护：
+    /// 天气回调与视图渲染不在同一个队列上。丢了它只是退回模型，不会产生错误结论。
+    private static let weatherLock = NSLock()
+    /// 只存「同一天」的一组值：`dayKey` 用北京时间（`RedstoneClock.dayKey`），跨天自动失效。
+    private static var storedWeatherTimes: (dayKey: String, sunrise: Date, sunset: Date)?
+
+    /// 灌入天气接口的日出日落（App 的 `WeatherStore.current` 每次变化、Widget 每轮拉取都调它）。
+    ///
+    /// 规则：
+    /// - 两个都非 nil、有限、且 `sunset > sunrise` → 存入，`dayKey` 取 `RedstoneClock.dayKey(sunrise)`；
+    /// - 任一缺失 / 非法 / 倒挂 → **清空**（宁可退回本地模型，也不要拿半截数据算出一个假太阳）；
+    /// - `current = nil`（切换地点清缓存）会传进 `nil`，自然清空。
+    ///
+    /// 并发：全程持锁，与下面 `weatherTimes(on:)` 互斥。
+    static func applyWeatherSunTimes(sunrise: Date?, sunset: Date?) {
+        weatherLock.lock()
+        defer { weatherLock.unlock() }
+        guard let sunrise, let sunset,
+              sunrise.timeIntervalSince1970.isFinite,
+              sunset.timeIntervalSince1970.isFinite,
+              sunset > sunrise else {
+            storedWeatherTimes = nil
+            return
+        }
+        storedWeatherTimes = (dayKey: RedstoneClock.dayKey(sunrise), sunrise: sunrise, sunset: sunset)
+    }
+
+    /// `date` 这一天的天气接口值。只认**同一天**（`dayKey` 相同）——
+    /// 拿昨天的日落顶替今天，比模型偏几分钟糟得多，跨天一律当作没有。
+    private static func weatherTimes(on date: Date) -> (sunrise: Date, sunset: Date)? {
+        weatherLock.lock()
+        defer { weatherLock.unlock() }
+        guard let stored = storedWeatherTimes,
+              stored.dayKey == RedstoneClock.dayKey(date) else { return nil }
+        return (sunrise: stored.sunrise, sunset: stored.sunset)
+    }
+
     /// 某天的日出 / 日落（北京时间）。极昼极夜返回 nil —— 中国境内不会发生，但不做假设。
+    ///
+    /// 返回顺序即优先级：① 同一天的天气接口值（**先于**一切模型计算，也不看传进来的 lat/lon）；
+    /// ② 本地模型（默认经纬度 = `SunClock.defaultCoordinate`：`HomeCoordinate` 缓存 → 北京）。
     static func times(on date: Date,
-                      latitude lat: Double = latitude,
-                      longitude lon: Double = longitude) -> (sunrise: Date, sunset: Date)? {
+                      latitude lat: Double = SunClock.defaultCoordinate.lat,
+                      longitude lon: Double = SunClock.defaultCoordinate.lon) -> (sunrise: Date, sunset: Date)? {
+        // ① API 优先：接口给了同一天的实际日出日落，就不要再自己算。
+        //    必须放在最前面 —— 坐标哪怕完全正确，模型也只是近似（用户明确要求以接口为准）。
+        if let fromWeather = weatherTimes(on: date) { return fromWeather }
+
         var calendar = RedstoneClock.calendar
         calendar.timeZone = RedstoneClock.beijing
 
