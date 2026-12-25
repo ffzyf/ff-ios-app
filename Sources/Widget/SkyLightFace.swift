@@ -521,6 +521,14 @@ struct SkyLightSky: View {
                     sunBody(sky: sky, mark: mark, size: size, haze: haze)
                 }
 
+                // ⑦′ 月亮：`.night` 档才挂上（星点同款的暗天时段；白天 / 蓝调不画），
+                //    日出后 `isNight` 变为 false、`sunBody` 接替 —— 两者不会同框。
+                //    画在云层与地面之上、大气雾层之下：真实夜空里云挡不住月亮，
+                //    但浓雾会（雾层在 ⑧ 统一压过去）。
+                if isNight {
+                    moonBody(sky: sky, size: size, haze: haze)
+                }
+
                 // ⑧ 大气雾层（3.16.0）：能见度低时把整片天"压白压灰"。
                 //    为什么放在最上层：雾在太阳前面 —— 浓雾里根本看不见太阳的轮廓。
                 //    为什么贴地平线最重：实景里雾是贴地的，天顶反而先透。
@@ -696,6 +704,64 @@ struct SkyLightSky: View {
         }
         .frame(width: ring + WidgetTheme.sunRingWidth, height: ring + WidgetTheme.sunRingWidth)
         .position(x: mark.point.x * size.width, y: mark.point.y * size.height)
+    }
+
+    // MARK: - ⑦′ 月亮
+
+    /// 夜空月盘：写实月相（亮面 + 透出夜空的暗面）+ 一圈克制的月光晕。
+    ///
+    /// - **月相**：`MoonPhaseMath.fraction(weather:on:)` —— 接口 `moonPhase` 在
+    ///   同一个北京日时优先，否则本地 `age / synodicMonth` 兜底；逐帧按 `entry.date`
+    ///   取值，所以**每一天的形状都不同**（不用 `Date()`，预渲染帧才对得上）。
+    /// - **位置**：按画布归一化的固定夜空位（`WidgetTheme.SkyLight.moonCenterX/Y`），
+    ///   偏右上、在顶栏文字之下、地平线之上；`entry.date` 跨天不换位，避免小卡里
+    ///   月亮在晨昏和太阳轨迹交叉。
+    /// - **颜色**：亮面 = `sky.ink`（既有 token），暗面由 `MoonPhaseDisc` 挖空透出天空；
+    ///   着色模式下按 `tintedMoonAlpha` 压不透明度，不变成一块死白。
+    /// - 能见度衰减与 `sunBody` 同口径：`strength = 1 - haze * 0.85`。
+    @ViewBuilder
+    private func moonBody(sky: Theme.SkyColors, size: CGSize, haze: Double) -> some View {
+        let fraction = MoonPhaseMath.fraction(weather: entry.weather, on: entry.date)
+        let illumination = MoonPhaseMath.illumination(fraction: fraction)
+        if illumination >= WidgetTheme.SkyLight.moonMinIllumination {
+            let isWaxing = MoonPhaseMath.isWaxing(fraction: fraction)
+            let shortSide = min(size.width, size.height)
+            let diameter = min(shortSide * WidgetTheme.SkyLight.moonDiameterRatio,
+                               WidgetTheme.SkyLight.moonDiameterMax)
+            let glow = diameter * WidgetTheme.SkyLight.moonGlowScale
+            let strength = (1 - haze * 0.85)
+                * (tinted ? WidgetTheme.SkyLight.tintedMoonAlpha : 1)
+            let tint = sky.ink
+
+            ZStack {
+                // 月光晕：一小圈径向渐变（与太阳光晕同思路、淡得多；零 blur）
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            gradient: Gradient(stops: [
+                                .init(color: tint.opacity(WidgetTheme.SkyLight.moonGlowAlpha * strength),
+                                      location: 0),
+                                .init(color: tint.opacity(WidgetTheme.SkyLight.moonGlowAlpha * 0.35 * strength),
+                                      location: 0.45),
+                                .init(color: tint.opacity(0), location: 1)
+                            ]),
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: glow / 2
+                        )
+                    )
+                    .frame(width: glow, height: glow)
+
+                // 月盘：亮面 ink、暗面透明（明暗界线由当前月相决定）
+                MoonPhaseDisc(illumination: illumination,
+                              isWaxing: isWaxing,
+                              diameter: diameter,
+                              bright: tint.opacity(strength))
+            }
+            .position(x: size.width * WidgetTheme.SkyLight.moonCenterX,
+                      y: size.height * WidgetTheme.SkyLight.moonCenterY)
+            .allowsHitTesting(false)
+        }
     }
 }
 

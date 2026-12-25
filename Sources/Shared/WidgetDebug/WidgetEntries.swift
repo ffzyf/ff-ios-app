@@ -92,6 +92,47 @@ enum MoonPhaseMath {
         return age < synodicMonth / 2
     }
 
+    // MARK: - 月相进度 0…1（接口优先，本地兜底）
+
+    /// 把任意实数折回 0…1 的月相进度；非有限值给 nil（脏数据不参与判定）。
+    /// 0 = 新月（朔）、0.5 = 满月（望）。
+    static func normalizedFraction(_ raw: Double?) -> Double? {
+        guard let raw, raw.isFinite else { return nil }
+        let whole = floor(raw)
+        let turned = raw - whole
+        return turned < 0 ? turned + 1 : turned
+    }
+
+    /// 由月相进度推照明度 0…1：`(1 − cos(2π · f)) / 2`。
+    /// f = 0 朔 → 0、f = 0.5 望 → 1、f = 1 又回到 0。
+    static func illumination(fraction: Double) -> Double {
+        let f = normalizedFraction(fraction) ?? 0
+        return (1 - cos(2 * .pi * f)) / 2
+    }
+
+    /// 由月相进度判盈月（f < 0.5，亮面在右）还是亏月（f > 0.5，亮面在左）。
+    static func isWaxing(fraction: Double) -> Bool {
+        let f = normalizedFraction(fraction) ?? 0
+        return f < 0.5
+    }
+
+    /// 某一刻的月相进度：**接口值优先、本地天文兜底**。
+    ///
+    /// 1. 天气实况的 `moonPhase` 是 0…1（0 = 朔、0.5 = 望），仅在它的观测时刻
+    ///    （`updatedAt`）与 `date` 落在**同一个北京日**时采用 —— 跨天时那份月相已经是
+    ///    昨晚的，宁可退回本地计算（±0.5 天误差）也不把昨天的月相贴到今晚；
+    /// 2. 否则 `age(on: date) / synodicMonth`（纯本地、零网络、确定性）。
+    ///
+    /// 与 `MoonPhaseMath.age` 的口径一致：返回值在 0…1，0 = 新月。
+    static func fraction(weather: WeatherNow?, on date: Date) -> Double {
+        if let weather, let updated = weather.updatedAt,
+           RedstoneClock.dayKey(updated) == RedstoneClock.dayKey(date),
+           let fromAPI = normalizedFraction(weather.moonPhase) {
+            return fromAPI
+        }
+        return age(on: date) / synodicMonth
+    }
+
     /// 距下一次满月还有几天。满月在月龄 14.765 天（半周期）；取整用 `rounded()`
     /// 而不是 `ceil()`：差 0.4 天时说「还有 0 天」（今晚就圆）才对。
     static func daysToFullMoon(_ age: Double) -> Int {

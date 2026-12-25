@@ -311,6 +311,29 @@ extension WidgetTheme {
         static let tintedCloudAlphaScale: Double = 0.45
         /// 着色模式下太阳核保留的不透明度（实心圆染白后是一块死白，压到半透明才有"辉光点"层次）
         static let tintedSunAlpha: Double = 0.55
+
+        // MARK: 夜空月亮（5.7.10：天光卡夜里挂月亮，日出后让位给太阳）
+        //
+        // 位置钉在偏右上的夜空里（不随太阳那条拱线走 —— 那张卡的太阳轨迹
+        // 由 `SunClock.sunMark` 驱动，若月亮再走一条自己的拱线，小卡上两条轨迹
+        // 会在晨昏交叉成"天上两个球"）。按画布归一化，三档尺寸自动跟着缩放。
+
+        /// 月心横向位置（相对画布宽）：偏右上，避开左上阶段名与右上倒计时
+        static let moonCenterX: CGFloat = 0.70
+        /// 月心纵向位置（相对画布高）：在顶栏文字之下、云带之上
+        static let moonCenterY: CGFloat = 0.25
+        /// 月盘直径（相对画布短边）：小号 158 → 17pt，大号封顶 30pt
+        static let moonDiameterRatio: CGFloat = 0.11
+        /// 月盘直径上限（pt）
+        static let moonDiameterMax: CGFloat = 30
+        /// 月光晕直径（= 月盘直径 × 此倍数）
+        static let moonGlowScale: CGFloat = 4.2
+        /// 光晕中心不透明度（克制：月光是反射光，不该像太阳那样发光）
+        static let moonGlowAlpha: Double = 0.24
+        /// 着色模式下月光保留的不透明度（实心圆染白后是一块死白，压到半透明才有层次）
+        static let tintedMoonAlpha: Double = 0.55
+        /// 最小照明度：新月前后整轮不画（只剩光晕会像画面坏了）
+        static let moonMinIllumination: Double = 0.02
     }
 }
 

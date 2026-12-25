@@ -1102,6 +1102,16 @@ struct SkyRoomView: View {
                 // reduceMotion 时太阳直接在位，只留 180ms 淡入。
                 .sunSink()
                 .offset(y: parallaxY * SkyRoomMetrics.Scroll.sunDepth)
+            // ③′ 月亮：与太阳同级（山脊 / 地面之前的夜空层），
+            //     只在夜 / 晨蓝 / 暮蓝三档且天没被封死时挂上，白天与日出后自动让位给太阳。
+            //     与太阳同一档视差深度，滚动时和太阳一起沉向地平线。
+            moon(sky: sky,
+                 phase: phase,
+                 frame: frame,
+                 now: now,
+                 haze: haze,
+                 blocked: blocked)
+                .offset(y: parallaxY * SkyRoomMetrics.Scroll.sunDepth)
             // ④ 地面 + 地平线光带 + 暖色辉光 + 竖纹理（地面不沉：它是"脚下"）
             ground(sky: sky, phase: phase, frame: frame)
             // ⑤ 雾层：能见度低时把整片天"压白压灰"。
@@ -1495,6 +1505,120 @@ struct SkyRoomView: View {
             return sky.horizon
         case .day, .night, .blueDawn, .blueDusk:
             return sky.edge
+        }
+    }
+
+    // MARK: - ③′ 月亮（夜空）
+
+    /// 这一帧的夜间区间（今晚日落 → 明晨日出）。
+    ///
+    /// - 日落后（含前半夜，`now >= 今天日落`）→ 今天日落 → 明天日出；
+    /// - 凌晨（`now < 今天日出`）→ 昨天日落 → 今天日出；
+    /// - 白天（日出到日落之间）→ nil：没有正在进行的夜晚，不画月亮。
+    ///
+    /// 今天的日出日落与 hero 行同源（`sunTimes(now:)`：天气接口 → 定位 → SunClock）；
+    /// 相邻那一天走 `daySunTimes(on:)`（天气接口只覆盖今天，坐标仍优先本次定位）。
+    private func nightWindow(now: Date) -> (start: Date, end: Date)? {
+        guard let today = sunTimes(now: now) else { return nil }
+        if now >= today.sunset {
+            let tomorrow = now.addingTimeInterval(86_400)
+            let nextSunrise = daySunTimes(on: tomorrow)?.sunrise
+                ?? today.sunrise.addingTimeInterval(86_400)
+            return (today.sunset, nextSunrise)
+        }
+        if now < today.sunrise {
+            let yesterday = now.addingTimeInterval(-86_400)
+            let prevSunset = daySunTimes(on: yesterday)?.sunset
+                ?? today.sunset.addingTimeInterval(-86_400)
+            return (prevSunset, today.sunrise)
+        }
+        return nil
+    }
+
+    /// 相邻那一天的日出日落（今天由 `sunTimes(now:)` 负责）。
+    /// 坐标优先级与 `sunTimes(now:)` 第 2 步相同：本次定位 → `SunClock` 默认（HomeCoordinate → 北京）。
+    private func daySunTimes(on day: Date) -> (sunrise: Date, sunset: Date)? {
+        if let coordinate = location.coordinate,
+           SunClock.isValidCoordinate(lat: coordinate.latitude, lon: coordinate.longitude) {
+            return SunClock.times(on: day,
+                                  latitude: coordinate.latitude,
+                                  longitude: coordinate.longitude)
+        }
+        return SunClock.times(on: day)
+    }
+
+    /// 月亮此刻在夜空里的归一化位置（同太阳那条正弦拱，走今晚的夜）。
+    ///
+    /// `p = (now − 日落) / (次日日出 − 日落)` 夹 0…1；
+    /// `x = leftX + (rightX − leftX) · p`（与太阳共用 `SunTrack` 的左右端点）；
+    /// `y = horizon − (horizon − Moon.peakY) · sin(π · p)`：
+    /// 日落后贴着地平线、子夜升到 `Moon.peakY`（0.15）、日出前落回地平线 ——
+    /// 太阳一升起就由太阳在同一个端点位置接替。
+    private func moonMark(now: Date) -> CGPoint? {
+        guard let window = nightWindow(now: now) else { return nil }
+        let span = window.end.timeIntervalSince(window.start)
+        guard span > 0 else { return nil }
+        let raw = now.timeIntervalSince(window.start) / span
+        let progress = CGFloat(min(max(raw, 0), 1))
+        let crest = SkyRoomMetrics.Page.horizon
+        let x = SunClock.SunTrack.leftX
+            + (SunClock.SunTrack.rightX - SunClock.SunTrack.leftX) * progress
+        let arch = CGFloat(sin(Double.pi * Double(progress)))
+        let y = crest - (crest - SkyRoomMetrics.Moon.peakY) * arch
+        return CGPoint(x: x, y: y)
+    }
+
+    /// 夜空月盘：显示条件与星点一致（`isStarry`：夜 / 晨蓝 / 暮蓝且未被天气封死），
+    /// `.sunrise` 起自然不再画。月相每帧按当前时刻重算（接口 `moonPhase` 优先，
+    /// `MoonPhaseMath` 本地兜底），所以每晚的亮面比例与朝向都不同；
+    /// 亮面走 `sky.ink`（既有 token），暗面由 `MoonPhaseDisc` 挖空透出夜空。
+    /// 能见度衰减照 `sun(...)` 的口径：`strength = 1 - haze * 0.85`。
+    @ViewBuilder
+    private func moon(sky: Theme.SkyColors,
+                      phase: SkyPhase,
+                      frame: SkyRoomMetrics.Frame,
+                      now: Date,
+                      haze: Double,
+                      blocked: Bool) -> some View {
+        if isStarry(phase, blocked: blocked), let point = moonMark(now: now) {
+            let fraction = MoonPhaseMath.fraction(weather: weatherNow, on: now)
+            let illumination = MoonPhaseMath.illumination(fraction: fraction)
+            if illumination >= SkyRoomMetrics.Moon.minIllumination {
+                let isWaxing = MoonPhaseMath.isWaxing(fraction: fraction)
+                let core = SkyRoomMetrics.Moon.coreDiameter
+                let glow = SkyRoomMetrics.Moon.glowDiameter
+                let strength = 1 - haze * 0.85
+                let tint = sky.ink
+
+                ZStack {
+                    // 月光晕：一小圈 RadialGradient（同太阳内晕思路，但淡得多）
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                gradient: Gradient(stops: [
+                                    .init(color: tint.opacity(SkyRoomMetrics.Moon.glowAlpha * strength),
+                                          location: 0),
+                                    .init(color: tint.opacity(SkyRoomMetrics.Moon.glowAlpha * 0.35 * strength),
+                                          location: 0.45),
+                                    .init(color: tint.opacity(0), location: 1)
+                                ]),
+                                center: .center,
+                                startRadius: 0,
+                                endRadius: glow / 2
+                            )
+                        )
+                        .frame(width: glow, height: glow)
+
+                    // 月盘：亮面 ink、暗面透明（明暗界线由当前月相决定）
+                    MoonPhaseDisc(illumination: illumination,
+                                  isWaxing: isWaxing,
+                                  diameter: core,
+                                  bright: tint)
+                }
+                .position(x: frame.stageOriginX + point.x * frame.stageWidth,
+                          y: point.y * frame.height)
+                .allowsHitTesting(false)
+            }
         }
     }
 

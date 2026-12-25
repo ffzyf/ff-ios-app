@@ -274,6 +274,25 @@ enum SkyRoomMetrics {
         static let ringAlpha: Double = 0.55
     }
 
+    /// 夜空月亮（与 `Sun` 并列的一层）：写实月盘（明暗界线随月相逐日变化）+ 克制月光晕。
+    ///
+    /// 尺寸比太阳核心大一档：月亮是一整块**圆盘**（上面还有明暗界线要读），
+    /// 20pt 上再切一弯月牙就只剩几个像素，认不出月相。
+    enum Moon {
+        /// 月盘直径（pt）
+        static let coreDiameter: CGFloat = 26
+        /// 月光晕直径（pt）。裹在月盘背后一圈柔光，不铺满天空
+        static let glowDiameter: CGFloat = 120
+        /// 光晕中心不透明度 —— 克制：月亮是反射光，绝不能压过白天的太阳
+        static let glowAlpha: Double = 0.22
+        /// 月轨拱顶高度（归一化 y）。比太阳的 `SunTrack.peakY`（0.10）略低，
+        /// 让月亮挂在夜空里而不是顶到状态栏 / 灵动岛
+        static let peakY: CGFloat = 0.15
+        /// 最小照明度：低于它（新月前后）整轮不画 ——
+        /// 天上挂一个看不见的圆（只剩一圈晕）读起来像画面坏了
+        static let minIllumination: Double = 0.02
+    }
+
     /// 云：每朵由 3–4 个**模糊椭圆**叠加成不规则形状。
     /// `blur` 半径是**固定常量**（铁律：模糊是离屏渲染，逐帧变会掉帧）。
     enum Clouds {

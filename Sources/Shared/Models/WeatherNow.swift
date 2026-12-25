@@ -63,6 +63,17 @@ struct WeatherNow: Decodable, Equatable, Sendable {
     /// 今日日落：同上
     let sunset: String?
 
+    /// 今晚月亮升起：ISO **本地时刻串**（同 `sunrise` 口径，如 `"2026-12-25T18:10"`）。
+    /// 缺省 = 接口没给（不猜、不拿本地模型硬编一个时刻）。
+    let moonrise: String?
+
+    /// 明晨月亮落下：同上。缺省 = 接口没给。
+    let moonset: String?
+
+    /// 月相进度 0…1：0 = 新月（朔）、0.5 = 满月（望）、1 再回到新月。
+    /// 缺省 = 没有接口值，渲染层回落 `MoonPhaseMath.age(on:) / synodicMonth`（纯本地天文）。
+    let moonPhase: Double?
+
     /// 上游观测时间（服务端给 ISO 字符串）。与"我们何时拉取"是两件事，
     /// 卡片要显示"几分钟前"应当用它，而不是 `Date()`。
     let updatedAt: Date?
@@ -145,6 +156,16 @@ struct WeatherNow: Decodable, Equatable, Sendable {
         return Formatters.weatherLocalTime(sunset)
     }
 
+    /// 今晚月出的 `Date`。解析失败 / 字段缺省返回 nil（同 `sunriseDate` 口径）
+    var moonriseDate: Date? {
+        return Formatters.weatherLocalTime(moonrise)
+    }
+
+    /// 明晨月落的 `Date`。同上
+    var moonsetDate: Date? {
+        return Formatters.weatherLocalTime(moonset)
+    }
+
     /// 手写 `init(from:)` 后编译器不再自动合成 `CodingKeys`，必须显式声明。
     /// 服务端键名与属性名逐字一致（camelCase），故无需写 rawValue。
     private enum CodingKeys: String, CodingKey {
@@ -160,6 +181,9 @@ struct WeatherNow: Decodable, Equatable, Sendable {
         case windDirText
         case sunrise
         case sunset
+        case moonrise
+        case moonset
+        case moonPhase
         case updatedAt
         case feelsLike
         case humidity
@@ -189,6 +213,9 @@ struct WeatherNow: Decodable, Equatable, Sendable {
         windDirText = try? container.decode(String.self, forKey: .windDirText)
         sunrise = try? container.decode(String.self, forKey: .sunrise)
         sunset = try? container.decode(String.self, forKey: .sunset)
+        moonrise = try? container.decode(String.self, forKey: .moonrise)
+        moonset = try? container.decode(String.self, forKey: .moonset)
+        moonPhase = try? container.decode(Double.self, forKey: .moonPhase)
         updatedAt = try? container.decode(Date.self, forKey: .updatedAt)
         feelsLike = try? container.decode(Double.self, forKey: .feelsLike)
         humidity = try? container.decode(Double.self, forKey: .humidity)
@@ -231,6 +258,9 @@ extension WeatherNow: Encodable {
         try c.encodeIfPresent(windDirText, forKey: .windDirText)
         try c.encodeIfPresent(sunrise, forKey: .sunrise)
         try c.encodeIfPresent(sunset, forKey: .sunset)
+        try c.encodeIfPresent(moonrise, forKey: .moonrise)
+        try c.encodeIfPresent(moonset, forKey: .moonset)
+        try c.encodeIfPresent(moonPhase, forKey: .moonPhase)
         try c.encodeIfPresent(updatedAt, forKey: .updatedAt)
         try c.encodeIfPresent(feelsLike, forKey: .feelsLike)
         try c.encodeIfPresent(humidity, forKey: .humidity)
