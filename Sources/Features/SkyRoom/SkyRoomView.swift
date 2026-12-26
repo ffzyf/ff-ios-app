@@ -57,8 +57,11 @@ struct SkyRoomView: View {
     /// 滚动过的距离（pt，≥0）。它是本页唯一随手势变化的状态，
     /// 所有滚动反馈都是它的派生数（压暗 / 微放大 / 提示淡出）。
     @State private var scrollOffset: CGFloat = 0
-    /// 天气快照（nil = 还没到，是正常状态）
-    @State private var weatherNow: WeatherNow?
+    /// 真实天气快照（nil = 还没到，是正常状态）。
+    ///
+    /// 只存**真实值**（`WeatherStore` 给什么就是什么），页面渲染一律读下面计算属性
+    /// `weatherNow` —— 天光测试台接管时它会换成合成天气，真实快照本身不被改写。
+    @State private var liveWeatherNow: WeatherNow?
     /// 太阳外晕呼吸（8s，opacity ±4%）
     @State private var breathe: Bool = false
     /// 云漂移（40s，单程 6pt × 距离系数）
@@ -69,9 +72,28 @@ struct SkyRoomView: View {
     /// CI 可能在任意时间跑，不钉住时刻的话半夜截图会得到一片夜空，
     /// 无法和用户反馈的黄昏场景对照。
     @State private var previewMoment: Date?
-    /// 当前能见度（米）—— 只服务画面（`SkyHaze` 决定雾浓度）。
+    /// 真实能见度（米）—— 只服务画面（`SkyHaze` 决定雾浓度）。
     /// nil = 还没拿到 / 截图模式（截图模式下刻意不起雾：CI 天气固定，雾会干扰对照）。
-    @State private var visibilityMeters: Double?
+    ///
+    /// 同 `liveWeatherNow`：真实值存这里，页面渲染读计算属性 `visibilityMeters`。
+    @State private var liveVisibilityMeters: Double?
+
+    /// 天光测试台（设置 → 天光测试）。
+    ///
+    /// 观察单例的理由与 `location` / `speech` 一样：这一页常以 `fullScreenCover`
+    /// 独立呈现，不依赖环境对象继承；测试台改一档覆盖，页面立刻跟着重画。
+    /// 它只活在内存里，重启 App 自动恢复默认。
+    @ObservedObject private var debug = SkyRoomDebugStore.shared
+
+    /// 页面实际渲染用的天气快照：测试台接管且选了天气档时是合成天气，否则是真实天气。
+    private var weatherNow: WeatherNow? {
+        return debug.effectiveWeather(liveWeatherNow)
+    }
+
+    /// 页面实际渲染用的能见度（米）：测试台选了能见度档时覆盖优先，否则是真实值。
+    private var visibilityMeters: Double? {
+        return debug.effectiveVisibility(liveVisibilityMeters)
+    }
 
     /// 此刻这片天还能不能看见「景观」（3.22.0）。`nil` = 没有数据，不判。
     ///
@@ -82,8 +104,20 @@ struct SkyRoomView: View {
     /// 为什么能见度优先取天气接口的、缺了才用独立的 `visibilityMeters`：
     /// 天气接口那份与 `cloud` / `kind` 同源（同一次观测），拿它判"云和雾是不是一回事"
     /// 不会自相矛盾；独立探测那份是另一台上游，只在天气接口没给时补位。
+    ///
+    /// 测试台覆盖能见度（只选能见度档、未选天气档）时走同口径的 `verdict(kind:cloud:...)`：
+    /// `verdict(of:visibilityMeters:)` 内部是 `weather.visibilityMeters ?? fallback`，
+    /// 真实天气自带的能见度会盖过覆盖值 —— 那会变成"雾层变了、判定没变"。
+    /// 合成天气与能见度同时开启时两路值本来就相同，不冲突。
     private var viewingVerdict: SkyViewing.Verdict? {
-        SkyViewing.verdict(of: weatherNow, visibilityMeters: visibilityMeters)
+        if debug.enabled,
+           let override = debug.visibilityOverride,
+           weatherNow?.ok == true {
+            return SkyViewing.verdict(kind: weatherNow?.kind,
+                                      cloud: weatherNow?.cloud,
+                                      visibilityMeters: override)
+        }
+        return SkyViewing.verdict(of: weatherNow, visibilityMeters: visibilityMeters)
     }
 
     /// 设备定位。顶栏第二行要显示"这里是哪"（用户："我现在不在郑州了，不知道它这个定位在哪儿"）。
@@ -153,7 +187,10 @@ struct SkyRoomView: View {
             // 60s 一格：天色与太阳位置每分钟重算一次就够（天色档位本身是整块跳变的）。
             // 秒级走时只发生在顶部倒计时与天光卡倒计时（内层 TimelineView）。
             TimelineView(.periodic(from: Date(), by: 60)) { context in
-                page(size: full, insets: insets, now: previewMoment ?? context.date)
+                // 测试台接管时刻时，整页（含顶栏倒计时与卡片）都按合成时刻走
+                page(size: full,
+                     insets: insets,
+                     now: debug.effectiveNow(previewMoment ?? context.date))
             }
             .frame(width: full.width, height: full.height)
             .offset(x: -insets.leading, y: -insets.top)
@@ -174,17 +211,17 @@ struct SkyRoomView: View {
         }
         // 天气变了就跟着重画（3.26.0）。
         //
-        // 修的是"页面开着数据却冻住"：`weatherNow` 是 `@State`，`loadWeather()` 只在这页
+        // 修的是"页面开着数据却冻住"：`liveWeatherNow` 是 `@State`，`loadWeather()` 只在这页
         // 出现时跑一次，于是 `WeatherStore` 后来拿到的任何新数据都进不来 ——
         // 顶部预警时间（`AlertStore` 10 分钟轮询）一直在走、底部天气时间一动不动，
         // 用户看到的是"23:30 更新"和"22:37 更新"同时挂在同一屏。
         //
         // 直接订阅 `@Published`，而不是在定时任务里再抄一遍：定时任务只管"要数据"，
         // "数据到了画什么"只有一条通路，就不会出现两处写法不一致。
-        .onReceive(WeatherStore.shared.$current) { weatherNow = $0 }
+        .onReceive(WeatherStore.shared.$current) { liveWeatherNow = $0 }
         // 能见度是另一条独立的 `@Published`（可以来自天气响应，也可以来自独立探测），
         // 不跟着 `current` 一起变，必须单独订阅
-        .onReceive(WeatherStore.shared.$visibilityMeters) { visibilityMeters = $0 }
+        .onReceive(WeatherStore.shared.$visibilityMeters) { liveVisibilityMeters = $0 }
         // 页面开着就自动更新（3.26.0）：10 分钟一轮，视图消失即取消。
         //
         // 为什么必须有它：用户把手机架在车上开着这一页看天，人动了、时间过了，
@@ -230,7 +267,7 @@ struct SkyRoomView: View {
         // 低能见度时，`golden` 降级成 `day`（见 `SkyViewing.effective`）。
         // 这是用户在"早上多云蓝天"时看到顶栏写「黄金时刻」的那条反馈的修法：
         // 天色档位、顶栏文案、天空配色全部读这一个 `phase`，所以只改这里就能同时纠正三处。
-        let phase = SunClock.phase(at: now).effective(viewing: viewingVerdict)
+        let phase = pagePhase(at: now)
         let sky = Theme.sky(phase)
         let progress = scrollProgress(height: frame.height)
         // 大气浑浊度（0 = 通透，1 = 浓雾）：能见度 + 天气类型两路取 max，见 `SkyHaze`。
@@ -374,7 +411,7 @@ struct SkyRoomView: View {
                                   insets: EdgeInsets,
                                   now: Date) -> some View {
         let reveal = cardReveal(height: frame.height)
-        let phase = SunClock.phase(at: now).effective(viewing: viewingVerdict)
+        let phase = pagePhase(at: now)
         let topInset = insets.top + SkyRoomMetrics.Page.twoColumnTopReserve
 
         return VStack(spacing: 0) {
@@ -632,12 +669,13 @@ struct SkyRoomView: View {
                 // 真机上两头被撑到屏幕两侧，中间一条空，读起来像两件不相干的事。
                 // 现在两者紧挨着排，整行靠左，右侧留白 —— 一个"当前状态"才是一个句子。
                 TimelineView(.periodic(from: Date(), by: 1)) { context in
-                    // 截图模式下时刻是钉住的（`previewMoment`），倒计时不跟着真实秒数跑
-                    let moment = previewMoment ?? context.date
+                    // 截图模式下时刻是钉住的（`previewMoment`），倒计时不跟着真实秒数跑；
+                    // 测试台接管时刻时再经 `effectiveNow` 换成合成钟面
+                    let moment = debug.effectiveNow(previewMoment ?? context.date)
                     // 这一行与页面主体（`page`）读的是**同一个**派生规则：
                     // 先按天文算，再过一遍天气。两边各写一次容易漂 —— 比如主体已经
                     // 变成"白天"的蓝天，顶栏还挂着"黄金时刻"。
-                    let momentPhase = SunClock.phase(at: moment).effective(viewing: viewingVerdict)
+                    let momentPhase = pagePhase(at: moment)
                     HStack(spacing: 7) {
                         Circle()
                             .fill(sky.edge)
@@ -649,7 +687,7 @@ struct SkyRoomView: View {
                             .font(SkyRoomMetrics.TextStyle.phase(frame.fontScale))
                             .foregroundStyle(sky.ink)
                             .lineLimit(1)
-                        if let deadline = momentPhase.deadline(at: moment) {
+                        if let deadline = pageDeadline(of: momentPhase, at: moment) {
                             Text(shortCountdown(to: deadline, now: moment))
                                 .font(SkyRoomMetrics.TextStyle.countdown(frame.fontScale))
                                 .foregroundStyle(sky.inkDim)
@@ -657,6 +695,12 @@ struct SkyRoomView: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)
+                        // 测试台接管中：行尾一枚非交互小胶囊，提示「现在看到的是测试数据」。
+                        // 关掉接管 / 恢复默认 / 重启 App 后自动消失；不可点（`allowsHitTesting(false)`），
+                        // 读屏只把它当一句静态状态，不打扰既有布局。
+                        if debug.isActive {
+                            testModeBadge(sky: sky)
+                        }
                     }
                 }
             }
@@ -688,6 +732,28 @@ struct SkyRoomView: View {
         // （`sky.ink` 是固定白，而七档天色里有四档上半部是亮的）
         .shadow(color: .black.opacity(0.30), radius: 12, y: 1)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 天光测试台接管中的小标识（仅 `SkyRoomDebugStore.isActive` 时渲染在顶栏行尾）。
+    ///
+    /// 非交互、不占位（行内 `Spacer` 之后）、只读状态：颜色取当前天色的 `sky.ink` 档，
+    /// 不用玻璃（顶栏自 3.16.0 起没有底板，单独给一枚胶囊套玻璃会把按钮从天上抠出来）。
+    private func testModeBadge(sky: Theme.SkyColors) -> some View {
+        return Text("测试模式")
+            .font(Typography.captionXS)
+            .foregroundStyle(sky.inkDim)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background {
+                Capsule(style: .continuous).fill(sky.ink.opacity(0.14))
+            }
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(sky.ink.opacity(0.28), lineWidth: 1)
+            }
+            .allowsHitTesting(false)
+            .accessibilityLabel("测试模式：当前显示为测试数据")
+            .accessibilityAddTraits(.isStaticText)
     }
 
     /// 朗读按钮（3.16.0）：把页面已有的数据拼成一段播报稿，交给 `SpeechStore` 合成播放。
@@ -738,7 +804,7 @@ struct SkyRoomView: View {
         return SpeechStore.script(now: now,
                                   // 念出来的时段必须与屏幕上写着的一致 ——
                                   // 否则会出现"顶栏说白天、喇叭里说现在是黄金时刻"
-                                  phase: SunClock.phase(at: now).effective(viewing: viewingVerdict),
+                                  phase: pagePhase(at: now),
                                   // 光有一致还不够：阴天顶栏换成「入夜剩余」了，
                                   // 稿子里却还会念「现在是蓝调时刻」。判定原样传进去，
                                   // 让 `phaseSentence` 用同一份结论换句
@@ -835,7 +901,7 @@ struct SkyRoomView: View {
     private func cards(sky: Theme.SkyColors, frame: SkyRoomMetrics.Frame, now: Date) -> some View {
         let reveal = cardReveal(height: frame.height)
         // 与 `page` / 顶栏同一个派生：时段先过天气门控（见 `SkyViewing.effective`）
-        let phase = SunClock.phase(at: now).effective(viewing: viewingVerdict)
+        let phase = pagePhase(at: now)
         return VStack(spacing: SkyRoomMetrics.Page.cardSpacing) {
             alertsBlock(frame: frame)
                 // 5.1.2 · R2：深链 focus=alerts 的滚动锚点（窄档纵排）
@@ -1021,11 +1087,17 @@ struct SkyRoomView: View {
 
     // MARK: - 天气时刻（hero 行与天光卡共用）
 
-    /// 今天的日出日落：优先天气接口的实际时刻（`WeatherNow.sunriseDate`），
-    /// 缺了按坐标现算（`SunClock`，±3 分钟）。给的是**今天**这一对 —— 夜里天光卡的
-    /// 游标停在端点、倒计时显示「已日落 / 距日出」，语义都是自洽的。
+    /// 今天的日出日落：**天光测试台的合成值最优先**，其次天气接口的实际时刻
+    /// （`WeatherNow.sunriseDate`），缺了按坐标现算（`SunClock`，±3 分钟）。
+    /// 给的是**今天**这一对 —— 夜里天光卡的游标停在端点、倒计时显示「已日落 / 距日出」，
+    /// 语义都是自洽的。
     ///
-    /// 坐标优先级（天气缺了那一路就是本页自家坐标，不再信任"某个默认城市"）：
+    /// 为什么合成值要排在最前面（先于天气接口）：它同时驱动天色档位、倒计时、太阳 / 月亮
+    /// 弧线与天光卡。测试台只接管了时刻（未选天气档）时 `weatherNow` 仍是真实天气，
+    /// 那份真实 `sunrise/sunset`（如冬天 07:33 / 17:15）不能盖过合成 06:45 / 17:30 ——
+    /// 否则点「日落 17:00」会得到 `.day`、「日出 06:50」会得到 `.night`。
+    ///
+    /// 真实来源的优先级（未接管 / 只接管月相或能见度时生效，天气缺了那一路就是本页自家坐标）：
     /// 1. 天气接口的 `sunrise` / `sunset`；
     /// 2. **本次定位** `location.coordinate`（`LocationStore.shared`，最新一次定位）——
     ///    比 `HomeCoordinate` 缓存新，不会出现"缓存还是旧城市"的偏差；
@@ -1036,6 +1108,11 @@ struct SkyRoomView: View {
     /// 导致 `weatherNow == nil`，落到写死北京的 39.90/116.41 → 日落算成 16:49（真实 17:23），
     /// 偏早 34 分钟，15:39 就被判成「日落」。
     private func sunTimes(now: Date) -> (sunrise: Date, sunset: Date)? {
+        // ① 天光测试台：接管时刻或天气任一 → 统一 06:45 / 17:30（今天与相邻日同口径）
+        if let synthetic = debug.syntheticSunTimes(on: now) {
+            return synthetic
+        }
+        // ② 真实来源：天气接口 → 定位 → SunClock
         let sunrise = weatherNow?.sunriseDate
         let sunset = weatherNow?.sunsetDate
         if let sunrise, let sunset {
@@ -1189,9 +1266,7 @@ struct SkyRoomView: View {
     /// "正中、中等高度" —— 不猜天色，只给一个不会出错的中间态。
     private func sunGeometry(now: Date) -> (x: Float, height: Float) {
         let horizonY = SkyRoomMetrics.Page.horizon
-        let mark = SunClock.sunMark(at: now,
-                                    on: now,
-                                    crestY: horizonY)
+        let mark = pageSunMark(at: now, crestY: horizonY)
         guard let mark else { return (0.5, 0.5) }
         let y = Float(mark.point.y)
         let height: Float = horizonY > 0 ? min(max(1 - y / Float(horizonY), 0), 1) : 0.5
@@ -1419,9 +1494,7 @@ struct SkyRoomView: View {
                      frame: SkyRoomMetrics.Frame,
                      now: Date,
                      haze: Double) -> some View {
-        if let mark = SunClock.sunMark(at: now,
-                                       on: now,
-                                       crestY: SkyRoomMetrics.Page.horizon),
+        if let mark = pageSunMark(at: now, crestY: SkyRoomMetrics.Page.horizon),
            mark.isUp, mark.intensity > 0.01 {
             let core = SkyRoomMetrics.Sun.coreDiameter
             let inner = SkyRoomMetrics.Sun.innerGlowDiameter
@@ -1538,6 +1611,9 @@ struct SkyRoomView: View {
     /// 相邻那一天的日出日落（今天由 `sunTimes(now:)` 负责）。
     /// 坐标优先级与 `sunTimes(now:)` 第 2 步相同：本次定位 → `SunClock` 默认（HomeCoordinate → 北京）。
     private func daySunTimes(on day: Date) -> (sunrise: Date, sunset: Date)? {
+        // 天光测试台接管时刻或天气任一：相邻日也按合成 06:45 / 17:30，与今天同一口径
+        // （否则月轨 / 夜窗的「明晨日出」会跳回真实模型，和合成的今天断成两截）
+        if let synthetic = debug.syntheticSunTimes(on: day) { return synthetic }
         if let coordinate = location.coordinate,
            SunClock.isValidCoordinate(lat: coordinate.latitude, lon: coordinate.longitude) {
             return SunClock.times(on: day,
@@ -1545,6 +1621,48 @@ struct SkyRoomView: View {
                                   longitude: coordinate.longitude)
         }
         return SunClock.times(on: day)
+    }
+
+    // MARK: - 页面统一的时刻 / 位置派生（测试台一致性）
+
+    /// 本页统一的时段（天色档位）。
+    ///
+    /// `SunClock.phase(at:)` 走的是全局 `SunClock` 的日出日落，而这一页的日出日落是
+    /// `sunTimes(now:)`（天气接口 / 天光测试台的合成天气 → 定位 → 模型）。两边各算一次
+    /// 会出现「天色档位按真实日落、太阳按合成日落」的分叉，所以全页（`page` / 双栏 /
+    /// 卡片流 / 顶栏 / 播报稿）一律经这里，先算原始档位再过天气门控。
+    private func pagePhase(at now: Date) -> SkyPhase {
+        let raw: SkyPhase
+        if let times = sunTimes(now: now) {
+            raw = SunClock.phase(at: now, sunrise: times.sunrise, sunset: times.sunset)
+        } else {
+            raw = SunClock.phase(at: now)
+        }
+        return raw.effective(viewing: viewingVerdict)
+    }
+
+    /// 本页统一的倒计时截止时刻：`today` 取自 `sunTimes(now:)`，理由同 `pagePhase(at:)`。
+    private func pageDeadline(of phase: SkyPhase, at now: Date) -> Date? {
+        guard let today = sunTimes(now: now) else { return nil }
+        // 天光测试台接管时刻或天气任一后，深夜档的「下一次日出」也按合成的明晨 06:45：
+        // 否则倒计时会去数真实模型的日出，与合成的 17:30 日落对不上。
+        // 未接管时完全走原路径（`SunClock.times(on:)`），真实行为一字不变。
+        if phase == .night, now >= today.sunrise,
+           let syntheticTomorrow = debug.syntheticSunTimes(on: now.addingTimeInterval(86_400)) {
+            return syntheticTomorrow.sunrise
+        }
+        return phase.deadline(at: now, today: today)
+    }
+
+    /// 本页统一的太阳印记：日出日落取自 `sunTimes(now:)`，理由同 `pagePhase(at:)`。
+    private func pageSunMark(at now: Date, crestY: CGFloat) -> SunClock.SunMark? {
+        if let times = sunTimes(now: now) {
+            return SunClock.sunMark(at: now,
+                                    sunrise: times.sunrise,
+                                    sunset: times.sunset,
+                                    crestY: crestY)
+        }
+        return SunClock.sunMark(at: now, on: now, crestY: crestY)
     }
 
     /// 月亮此刻在夜空里的归一化位置（同太阳那条正弦拱，走今晚的夜）。
@@ -1581,7 +1699,8 @@ struct SkyRoomView: View {
                       haze: Double,
                       blocked: Bool) -> some View {
         if isStarry(phase, blocked: blocked), let point = moonMark(now: now) {
-            let fraction = MoonPhaseMath.fraction(weather: weatherNow, on: now)
+            let fraction = debug.moonFractionOverride
+                ?? MoonPhaseMath.fraction(weather: weatherNow, on: now)
             let illumination = MoonPhaseMath.illumination(fraction: fraction)
             if illumination >= SkyRoomMetrics.Moon.minIllumination {
                 let isWaxing = MoonPhaseMath.isWaxing(fraction: fraction)
@@ -1799,7 +1918,7 @@ struct SkyRoomView: View {
     ///
     /// `async let` 创建的子任务**继承外层的 actor 隔离**。标了 `@MainActor`，三路才都从
     /// 主 actor 起跑、在 `await` 处让出、回来后仍在主 actor 上写状态。不标的话子任务落在
-    /// 全局并发执行器上，`loadWeather()` 里给 `@State`（`weatherNow` / `visibilityMeters` /
+    /// 全局并发执行器上，`loadWeather()` 里给 `@State`（`liveWeatherNow` / `liveVisibilityMeters` /
     /// `previewMoment`）赋值就成了跨 actor 写 UI 状态：`@State` 不是 `Sendable`，
     /// 本项目 `SWIFT_STRICT_CONCURRENCY = minimal` 下编译器不会拦，但那只是"没报错"，
     /// 不是"没问题"。标了还有个好处：主 actor 上的方法互相调用不需要额外的 hop。
@@ -1891,7 +2010,7 @@ struct SkyRoomView: View {
         // 截图模式：bundle 里有标记文件就用它，不请求网络（CI 模拟器可能没网）。
         // 能见度刻意留 nil —— 截图要能和用户反馈的画面直接对照，多一层雾反而看不清差异
         if let scene = SkyRoomPreviewScene.load() {
-            weatherNow = scene.weather
+            liveWeatherNow = scene.weather
             previewMoment = scene.moment
             return
         }
@@ -1904,12 +2023,12 @@ struct SkyRoomView: View {
         //
         // 以前这两行在 `await` **之后**，等于把「先给旧值」这条路彻底堵死了 ——
         // 网络慢的时候（最长 15 秒超时）页面一直是空的。
-        weatherNow = WeatherStore.shared.current
-        visibilityMeters = WeatherStore.shared.visibilityMeters
+        liveWeatherNow = WeatherStore.shared.current
+        liveVisibilityMeters = WeatherStore.shared.visibilityMeters
 
         await WeatherStore.shared.load()
-        weatherNow = WeatherStore.shared.current
-        visibilityMeters = WeatherStore.shared.visibilityMeters
+        liveWeatherNow = WeatherStore.shared.current
+        liveVisibilityMeters = WeatherStore.shared.visibilityMeters
     }
 
     // MARK: - 静态几何

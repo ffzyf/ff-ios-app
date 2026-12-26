@@ -152,19 +152,29 @@ enum SunClock {
     /// 此刻属于哪个时段
     static func phase(at now: Date) -> SkyPhase {
         guard let today = times(on: now) else { return .day }
+        return phase(at: now, sunrise: today.sunrise, sunset: today.sunset)
+    }
 
-        let dawnStart = today.sunrise.addingTimeInterval(-24 * 60)
-        let sunriseEnd = today.sunrise.addingTimeInterval(24 * 60)
-        let goldenEnd = today.sunrise.addingTimeInterval(70 * 60)
-        let sunsetStart = today.sunset.addingTimeInterval(-70 * 60)
-        let duskEnd = today.sunset.addingTimeInterval(30 * 60)
+    /// 用**显式**的日出日落判时段。
+    ///
+    /// 为什么要有这个重载：天光页的日出日落不是全局 `SunClock.times` 决定的 ——
+    /// 它有自己的 `sunTimes(now:)`（天气接口 → 定位 → 模型），天光测试台还会把
+    /// 合成天气的 06:45 / 17:30 灌进去。这里让阈值只吃参数，页面就能与太阳 / 月亮 /
+    /// 天光卡读同一对日出日落，不会出现「天色档位按真实日落、太阳按合成日落」的分叉。
+    /// 阈值与旧实现逐字一致（24 / 24 / 70 / 70 / 30 分钟）。
+    static func phase(at now: Date, sunrise: Date, sunset: Date) -> SkyPhase {
+        let dawnStart = sunrise.addingTimeInterval(-24 * 60)
+        let sunriseEnd = sunrise.addingTimeInterval(24 * 60)
+        let goldenEnd = sunrise.addingTimeInterval(70 * 60)
+        let sunsetStart = sunset.addingTimeInterval(-70 * 60)
+        let duskEnd = sunset.addingTimeInterval(30 * 60)
 
         if now < dawnStart { return .night }
-        if now < today.sunrise { return .blueDawn }
+        if now < sunrise { return .blueDawn }
         if now < sunriseEnd { return .sunrise }
         if now < goldenEnd { return .golden }
         if now < sunsetStart { return .day }
-        if now < today.sunset { return .sunset }
+        if now < sunset { return .sunset }
         if now < duskEnd { return .blueDusk }
         return .night
     }
@@ -247,11 +257,25 @@ extension SunClock {
                         crestY: CGFloat = SunTrack.crestY,
                         peakY: CGFloat = SunTrack.peakY) -> SunMark? {
         guard let today = times(on: date) else { return nil }
-        let span = today.sunset.timeIntervalSince(today.sunrise)
-        // 极昼 / 极夜被 times(on:) 拦掉后 span 仍然可能是 0，这里再兜一层
+        return sunMark(at: now,
+                       sunrise: today.sunrise,
+                       sunset: today.sunset,
+                       crestY: crestY,
+                       peakY: peakY)
+    }
+
+    /// 用**显式**的日出日落算太阳印记（与 `phase(at:sunrise:sunset:)` 同一动机：
+    /// 天光页的日出日落来自自己的 `sunTimes(now:)`，不能各算各的）。
+    static func sunMark(at now: Date,
+                        sunrise: Date,
+                        sunset: Date,
+                        crestY: CGFloat = SunTrack.crestY,
+                        peakY: CGFloat = SunTrack.peakY) -> SunMark? {
+        let span = sunset.timeIntervalSince(sunrise)
+        // 极昼 / 极夜被拦掉后 span 仍然可能是 0，这里再兜一层
         guard span > 0 else { return nil }
 
-        let raw = now.timeIntervalSince(today.sunrise) / span
+        let raw = now.timeIntervalSince(sunrise) / span
         let isUp = raw >= 0 && raw <= 1
         let progress = CGFloat(min(max(raw, 0), 1))
 
@@ -263,8 +287,8 @@ extension SunClock {
         if !isUp {
             // 落下多久了 / 还有多久升起 —— 取离地平线最近的那一头
             let gap: TimeInterval = raw < 0
-                ? today.sunrise.timeIntervalSince(now)
-                : now.timeIntervalSince(today.sunset)
+                ? sunrise.timeIntervalSince(now)
+                : now.timeIntervalSince(sunset)
             let minutes = max(0, gap) / 60
             intensity = max(0, 1 - CGFloat(minutes / SunTrack.glowFadeMinutes))
         }
@@ -300,6 +324,15 @@ extension SkyPhase {
     /// 右上角倒计时要数到的时刻；nil = 当前时段不给倒数（例如刚日出的那一刻）
     func deadline(at now: Date) -> Date? {
         guard let today = SunClock.times(on: now) else { return nil }
+        return deadline(at: now, today: today)
+    }
+
+    /// 用**显式**的今日日出 / 日落算倒计时截止时刻。
+    ///
+    /// 理由同 `SunClock.phase(at:sunrise:sunset:)`：天光页的日出日落来自 `sunTimes(now:)`
+    /// （天气接口 / 天光测试台的合成 06:45 / 17:30），倒计时必须与同一对时刻咬合。
+    /// 夜里跨天取「明天日出」时仍走全局 `SunClock.times(on:)`（相邻日没有页面级覆盖）。
+    func deadline(at now: Date, today: (sunrise: Date, sunset: Date)) -> Date? {
         switch self {
         case .night:
             // 夜里数到「下一次日出」。

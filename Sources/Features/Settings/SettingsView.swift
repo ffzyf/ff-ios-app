@@ -39,6 +39,8 @@ struct SettingsView: View {
                     group("红石") { LiveActivitySection() }
                     // 3.8.0：天光实时活动（3.10.0 起是"状态跟随"按钮，见 DaylightActivitySection）
                     group("天光") { DaylightActivitySection() }
+                    // 天光测试台：内存态的显示调试，只影响 App 内天光页（重启自动失效）
+                    group("天光测试") { SkyRoomDebugSection() }
                     // 批次 3：问卷管理（登录 / 退出）。单例观察，不依赖环境对象注入
                     group("问卷管理") { AccountSection() }
                     group("缓存") { cacheRow }
