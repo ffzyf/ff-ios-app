@@ -1670,7 +1670,7 @@ struct SkyRoomView: View {
     /// `p = (now − 日落) / (次日日出 − 日落)` 夹 0…1；
     /// `x = leftX + (rightX − leftX) · p`（与太阳共用 `SunTrack` 的左右端点）；
     /// `y = horizon − (horizon − Moon.peakY) · sin(π · p)`：
-    /// 日落后贴着地平线、子夜升到 `Moon.peakY`（0.15）、日出前落回地平线 ——
+    /// 日落后贴着地平线、子夜升到 `Moon.peakY`（0.19）、日出前落回地平线 ——
     /// 太阳一升起就由太阳在同一个端点位置接替。
     private func moonMark(now: Date) -> CGPoint? {
         guard let window = nightWindow(now: now) else { return nil }
@@ -1689,8 +1689,9 @@ struct SkyRoomView: View {
     /// 夜空月盘：显示条件与星点一致（`isStarry`：夜 / 晨蓝 / 暮蓝且未被天气封死），
     /// `.sunrise` 起自然不再画。月相每帧按当前时刻重算（接口 `moonPhase` 优先，
     /// `MoonPhaseMath` 本地兜底），所以每晚的亮面比例与朝向都不同；
-    /// 亮面走 `sky.ink`（既有 token），暗面由 `MoonPhaseDisc` 挖空透出夜空。
-    /// 能见度衰减照 `sun(...)` 的口径：`strength = 1 - haze * 0.85`。
+    /// 亮面走 `sky.ink`（既有 token）。月盘本体与两段式月光晕都在 `MoonPhaseDisc` 里
+    /// 一次画完（写实球体：地照 + 月海 + 环形山 + limb darkening + rim light）。
+    /// 能见度衰减照 `sun(...)` 的口径：`strength = 1 - haze * 0.85`（只压光晕，月盘保持实色）。
     @ViewBuilder
     private func moon(sky: Theme.SkyColors,
                       phase: SkyPhase,
@@ -1707,33 +1708,15 @@ struct SkyRoomView: View {
                 let core = SkyRoomMetrics.Moon.coreDiameter
                 let glow = SkyRoomMetrics.Moon.glowDiameter
                 let strength = 1 - haze * 0.85
-                let tint = sky.ink
 
-                ZStack {
-                    // 月光晕：一小圈 RadialGradient（同太阳内晕思路，但淡得多）
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                gradient: Gradient(stops: [
-                                    .init(color: tint.opacity(SkyRoomMetrics.Moon.glowAlpha * strength),
-                                          location: 0),
-                                    .init(color: tint.opacity(SkyRoomMetrics.Moon.glowAlpha * 0.35 * strength),
-                                          location: 0.45),
-                                    .init(color: tint.opacity(0), location: 1)
-                                ]),
-                                center: .center,
-                                startRadius: 0,
-                                endRadius: glow / 2
-                            )
-                        )
-                        .frame(width: glow, height: glow)
-
-                    // 月盘：亮面 ink、暗面透明（明暗界线由当前月相决定）
-                    MoonPhaseDisc(illumination: illumination,
-                                  isWaxing: isWaxing,
-                                  diameter: core,
-                                  bright: tint)
-                }
+                // 月盘 + 月光晕：晕是两段式径向渐变（内晕贴月盘、外晕更大更淡），
+                // 位置只走 `.position`（滚动只改变这个位移，Canvas 不重绘）
+                MoonPhaseDisc(illumination: illumination,
+                              isWaxing: isWaxing,
+                              diameter: core,
+                              bright: sky.ink,
+                              glowDiameter: glow,
+                              glowAlpha: SkyRoomMetrics.Moon.glowAlpha * strength)
                 .position(x: frame.stageOriginX + point.x * frame.stageWidth,
                           y: point.y * frame.height)
                 .allowsHitTesting(false)

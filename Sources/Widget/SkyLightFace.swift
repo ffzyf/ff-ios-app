@@ -708,7 +708,8 @@ struct SkyLightSky: View {
 
     // MARK: - ⑦′ 月亮
 
-    /// 夜空月盘：写实月相（亮面 + 透出夜空的暗面）+ 一圈克制的月光晕。
+    /// 夜空月盘：写实球体月相（`MoonPhaseDisc`：地照 + 月海 + 环形山 + 球体明暗）
+    /// + 两段式克制的月光晕。
     ///
     /// - **月相**：`MoonPhaseMath.fraction(weather:on:)` —— 接口 `moonPhase` 在
     ///   同一个北京日时优先，否则本地 `age / synodicMonth` 兜底；逐帧按 `entry.date`
@@ -716,7 +717,7 @@ struct SkyLightSky: View {
     /// - **位置**：按画布归一化的固定夜空位（`WidgetTheme.SkyLight.moonCenterX/Y`），
     ///   偏右上、在顶栏文字之下、地平线之上；`entry.date` 跨天不换位，避免小卡里
     ///   月亮在晨昏和太阳轨迹交叉。
-    /// - **颜色**：亮面 = `sky.ink`（既有 token），暗面由 `MoonPhaseDisc` 挖空透出天空；
+    /// - **颜色**：亮面 = `sky.ink`（既有 token），暗面是 `sky.ink` 的极淡地照；
     ///   着色模式下按 `tintedMoonAlpha` 压不透明度，不变成一块死白。
     /// - 能见度衰减与 `sunBody` 同口径：`strength = 1 - haze * 0.85`。
     @ViewBuilder
@@ -733,31 +734,14 @@ struct SkyLightSky: View {
                 * (tinted ? WidgetTheme.SkyLight.tintedMoonAlpha : 1)
             let tint = sky.ink
 
-            ZStack {
-                // 月光晕：一小圈径向渐变（与太阳光晕同思路、淡得多；零 blur）
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            gradient: Gradient(stops: [
-                                .init(color: tint.opacity(WidgetTheme.SkyLight.moonGlowAlpha * strength),
-                                      location: 0),
-                                .init(color: tint.opacity(WidgetTheme.SkyLight.moonGlowAlpha * 0.35 * strength),
-                                      location: 0.45),
-                                .init(color: tint.opacity(0), location: 1)
-                            ]),
-                            center: .center,
-                            startRadius: 0,
-                            endRadius: glow / 2
-                        )
-                    )
-                    .frame(width: glow, height: glow)
-
-                // 月盘：亮面 ink、暗面透明（明暗界线由当前月相决定）
-                MoonPhaseDisc(illumination: illumination,
-                              isWaxing: isWaxing,
-                              diameter: diameter,
-                              bright: tint.opacity(strength))
-            }
+            // 月盘 + 月光晕都在 `MoonPhaseDisc` 里（单次 Canvas / 单条径向渐变，零 blur）；
+            // 这里只负责尺寸与落位
+            MoonPhaseDisc(illumination: illumination,
+                          isWaxing: isWaxing,
+                          diameter: diameter,
+                          bright: tint.opacity(strength),
+                          glowDiameter: glow,
+                          glowAlpha: WidgetTheme.SkyLight.moonGlowAlpha * strength)
             .position(x: size.width * WidgetTheme.SkyLight.moonCenterX,
                       y: size.height * WidgetTheme.SkyLight.moonCenterY)
             .allowsHitTesting(false)

@@ -8,10 +8,15 @@ import WidgetKit
 // （App / Widget 双 target 共用），`MoonPhaseEntry` 同在 Shared。
 // 原文件保留 Provider / Widget 注册；本文件由 `project.yml` 独立 `path:` 引入主 App。
 
-/// 月盘：亮圆 + 同尺寸阴影圆横向偏移 + 圆形裁剪（"两个圆交叠"画法，见
-/// `MoonPhaseMath.shadowOffset` 的推导）。**零 blur、零颜色字面量**：
-/// 亮面 = `Theme.sky(.night).ink`（近白），暗面 = 同一支 ink 压 0.12
-///（压在夜空渐变上读作"地照"），描边让月盘在亮天上也有轮廓。
+/// 月盘：与天光页 / 天光小组件**同一套写实球体核心** —— 直接复用
+/// `MoonPhaseDisc`（Shared/UI，单次 `Canvas`），所以月相卡上的月亮与天上挂的
+/// 是同一个模型：精确的 `MoonPhaseMath.shadowOffset` 几何 + 地照暗面 + 月海 +
+/// 环形山 + 球体明暗 + rim light。
+///
+/// **零颜色字面量**：亮面 = `Theme.sky(.night).ink`（近白），暗面是同一支 ink 的
+/// 极淡地照（`MoonPhaseDisc` 内部派生），外圈仍加一道 0.35 的细描边让月盘在
+/// 夜空渐变上有一圈清楚的轮廓 —— 与 5.7.13 的观感一脉相承。
+/// 公开 init 与 `diameter` 布局尺寸一字未改。
 struct MoonDisc: View {
 
     /// 照明度 0…1
@@ -27,28 +32,15 @@ struct MoonDisc: View {
     }
 
     var body: some View {
-        let radius = Double(diameter / 2)
-        let offset = MoonPhaseMath.shadowOffset(for: illumination, radius: radius)
-        let direction: CGFloat = isWaxing ? -1 : 1
-
-        ZStack {
-            Circle()
-                .fill(bright)
-            // 阴影圆：与月盘同尺寸，横向偏移盖出明暗界线。
-            // 盈月亮面在右 → 阴影往左推；亏月相反。
-            Circle()
-                .fill(Theme.sky(.night).ground)
-                .offset(x: direction * CGFloat(offset))
-        }
-        // 裁回月盘：阴影圆溢出的部分不画
-        .mask {
-            Circle()
-        }
-        .overlay {
-            Circle()
-                .strokeBorder(bright.opacity(0.35), lineWidth: WidgetTheme.Moon.discStrokeWidth)
-        }
-        .frame(width: diameter, height: diameter)
+        MoonPhaseDisc(illumination: illumination,
+                      isWaxing: isWaxing,
+                      diameter: diameter,
+                      bright: bright)
+            .overlay {
+                Circle()
+                    .strokeBorder(bright.opacity(0.35), lineWidth: WidgetTheme.Moon.discStrokeWidth)
+            }
+            .frame(width: diameter, height: diameter)
     }
 }
 

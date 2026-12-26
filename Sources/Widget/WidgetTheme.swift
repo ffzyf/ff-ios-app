@@ -320,14 +320,23 @@ extension WidgetTheme {
 
         /// 月心横向位置（相对画布宽）：偏右上，避开左上阶段名与右上倒计时
         static let moonCenterX: CGFloat = 0.70
-        /// 月心纵向位置（相对画布高）：在顶栏文字之下、云带之上
-        static let moonCenterY: CGFloat = 0.25
-        /// 月盘直径（相对画布短边）：小号 158 → 17pt，大号封顶 30pt
-        static let moonDiameterRatio: CGFloat = 0.11
-        /// 月盘直径上限（pt）
-        static let moonDiameterMax: CGFloat = 30
-        /// 月光晕直径（= 月盘直径 × 此倍数）
-        static let moonGlowScale: CGFloat = 4.2
+        /// 月心纵向位置（相对画布高）：在顶栏文字之下、云带之上。
+        ///
+        /// 5.7.13：0.25 → 0.27。中号 338×158 上顶栏文字底约 28.3pt（内边距 14 + 12pt
+        /// 倒计时行高 ≈ 14.3），月盘半径 10.27pt —— 0.25 时月盘顶 29.2pt 只余 0.9pt；
+        /// 0.27 后月盘顶 32.4pt（余约 4.1pt），底部 52.9pt（含光晕 79.7pt）仍离地平线
+        /// 弧顶 98pt 有余；大号 338×354 同理（月盘顶 78.6pt、光晕底 156.8pt < 弧顶 184pt）。
+        static let moonCenterY: CGFloat = 0.27
+        /// 月盘直径（相对画布短边）：小号 158 → 20.5pt，大号封顶 34pt。
+        /// 5.7.13：0.11 → 0.13（写实球体要有面积才读得出地照与月海）
+        static let moonDiameterRatio: CGFloat = 0.13
+        /// 月盘直径上限（pt）。5.7.13：30 → 34（大号 338 上 0.13 × 338 = 44 封到 34，
+        /// 再大就会压到右上倒计时）
+        static let moonDiameterMax: CGFloat = 34
+        /// 月光晕直径（= 月盘直径 × 此倍数）。
+        /// 5.7.13：4.2 → 3.6 —— 月盘放大 1.18× 后同步收倍数，光晕外径几乎不变
+        /// （中号 73 → 74、大号 126 → 122），只把内晕收紧到贴着月盘
+        static let moonGlowScale: CGFloat = 3.6
         /// 光晕中心不透明度（克制：月光是反射光，不该像太阳那样发光）
         static let moonGlowAlpha: Double = 0.24
         /// 着色模式下月光保留的不透明度（实心圆染白后是一块死白，压到半透明才有层次）
