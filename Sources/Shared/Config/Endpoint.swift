@@ -249,6 +249,22 @@ enum Endpoint {
         return liveCheckinMonthPath(month) + "/export.csv"
     }
 
+    // MARK: - 活动日历（`/api/app/calendar` 读 + `/api/v1/calendar/*` 写）
+    //
+    // 与收益工作台**同站**（`rockBase`）：服务端 Functions 在 `site/functions/api/v1/calendar/`
+    // 与 `site/functions/api/app/calendar.js`，读的是同一份 `EARNINGS_KV`，
+    // 写接口的鉴权也是同一套 `ce_auth` 会话（凭证由 `EarningsAuth` 持有）。
+    // 域名仍然只在本文件的「站点根」那一节出现 —— 换域名时这里一个字都不用改。
+
+    /// 活动日历只读月查询（公开，匿名可读）：`GET ?month=YYYY-MM`
+    static let activityCalendarPath = "/api/app/calendar"
+
+    /// 活动日历写 / 管理接口前缀（**需要 `ce_auth`**，统一信封 `{ok,data,error}`）
+    ///
+    /// 路径形状：`/import`、`/batches`、`/batches/{id}`、`/batches/{id}/confirm`、
+    /// `/events`、`/events/{id}` —— 动态段由 `API.activityV1Subpath(_:)` 统一转义。
+    static let activityV1Path = "/api/v1/calendar"
+
     // MARK: - 构造
 
     /// 统一的 URL 构造入口。`query` 为空时不写 `queryItems`，
@@ -298,7 +314,12 @@ enum Endpoint {
         return "/api/surveys/" + escapedPathComponent(id) + "/actions"
     }
 
-    private static func escapedPathComponent(_ raw: String) -> String {
+    /// 单个路径段的百分号转义（`/` 之类的脏字符会静默打到别的接口上，边界不猜）。
+    ///
+    /// 从 `private` 放开到 `internal`（活动日历 T5）：`API.activityV1Subpath(_:)` 也要拼
+    /// `batches/{batchId}` / `events/{eventId}` 这类动态段，而「转义只写一份」比「各拼一份」
+    /// 重要 —— 两处实现迟早会有一处漏转义。
+    static func escapedPathComponent(_ raw: String) -> String {
         return raw.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? raw
     }
 }

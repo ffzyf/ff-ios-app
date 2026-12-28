@@ -529,4 +529,45 @@ enum API {
     static func liveCheckinExport(_ month: String) -> URL? {
         return Endpoint.url(base: Endpoint.rockBase, path: Endpoint.liveCheckinExportPath(month))
     }
+
+    // MARK: - 活动日历（`/api/app/calendar` 读 + `/api/v1/calendar/*` 写）
+    //
+    // 与 `earnings()` / `liveCheckin*` **同一个 `rockBase`、同一套 `ce_auth` 会话**
+    // （服务端读的是同一份 `EARNINGS_KV`）。本层仍然只拼地址：
+    // 请求方法 / Cookie / body / 错误映射全部由 `ActivityStore` 负责。
+
+    /// 活动日历只读月查询：`GET /api/app/calendar?month=YYYY-MM`（**匿名可读**）。
+    ///
+    /// `month` 缺失或格式错时服务端回 **400 `bad_request`**（不是空月），所以这里在
+    /// `month` 为空时不拼 query —— 让"忘了传月份"变成一次明确的失败，而不是静默拿错数据。
+    static func activityCalendar(month: String) -> URL? {
+        let trimmed = month.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = trimmed.isEmpty ? [] : [URLQueryItem(name: "month", value: trimmed)]
+        return Endpoint.url(base: Endpoint.rockBase, path: Endpoint.activityCalendarPath, query: query)
+    }
+
+    /// 活动日历写 / 管理接口：`rockBase + /api/v1/calendar + subpath`。
+    ///
+    /// - Parameters:
+    ///   - subpath: 以 `/` 开头的路径尾段（`"/import"` / `"/batches"` …）。
+    ///     **动态段必须先过 `activityV1Subpath(_:)` 转义**，不要在这里手拼 id。
+    ///   - query: 只有 `DELETE` 用得到（`requestId` / `updatedAt` 走 query，不带 body ——
+    ///     带 body 的 DELETE 在中间层被丢掉的概率并不为零）。
+    static func activityV1(_ subpath: String, query: [URLQueryItem] = []) -> URL? {
+        let trimmed = subpath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return Endpoint.url(base: Endpoint.rockBase, path: Endpoint.activityV1Path, query: query)
+        }
+        let tail = trimmed.hasPrefix("/") ? trimmed : "/" + trimmed
+        return Endpoint.url(base: Endpoint.rockBase, path: Endpoint.activityV1Path + tail, query: query)
+    }
+
+    /// 把若干路径段拼成 `activityV1(_:)` 能吃的 subpath，**每段都做百分号转义**。
+    ///
+    /// 抽出来的理由与 `surveyDetailPath` 一样：`batchId` / `eventId` 虽然目前是
+    /// `cb_xxx` / `ac_xxx` 这种安全串，但边界不猜 —— 一个带 `/` 的脏 id 会静默打到别的路由上。
+    static func activityV1Subpath(_ segments: [String]) -> String {
+        let escaped = segments.map { Endpoint.escapedPathComponent($0) }
+        return "/" + escaped.joined(separator: "/")
+    }
 }

@@ -9,6 +9,12 @@ import Foundation
 struct RockCalendarView: View {
     @EnvironmentObject private var rock: RockStore
     @EnvironmentObject private var guide: RockGuideStore
+    /// 活动日历的状态源（**单例 + `@ObservedObject`**：它也会在 sheet 模态里被读写，
+    /// 模态呈现不保证继承环境对象，与 `EarningsAuth` 同一理由）。
+    ///
+    /// 只用于两件事：活动段的 `pageGroups` 分支、以及活动段的一次性 toast。
+    /// 红石段的任何数据流都不经过它（`RockStore` 一行没动）。
+    @ObservedObject private var activity = ActivityStore.shared
     /// 尺寸模型（设计文档 §3.3）：红石是三个会做两列的页面之一 ——
     /// 月历是 7 列网格，拉宽只让格子变胖；右侧 368 恰好放"下一场／分布／规律"。
     @Environment(\.layoutMetrics) private var metrics
@@ -17,6 +23,8 @@ struct RockCalendarView: View {
     /// 同一个视图上挂两个 `.sheet` 在 iOS 上容易互相顶掉，改成一个 `item` 派发最稳。
     @State private var activeSheet: RockSheet?
     @State private var showsGuide: Bool = false
+    /// 「红石 | 活动」分段（AC-01：不新增底栏 Tab，只在红石页内切段）
+    @State private var segment: RockSegment = .redstone
     /// 主列实测高度。副列要撑到同一高度，里面的 `Spacer(minLength: 32)` 才吸得到差额
     /// （理由见 `View.measureHeight(into:)` 的注释）。首帧为 0 = 按内容自然高。
     @State private var mainColumnHeight: CGFloat = 0
@@ -34,7 +42,10 @@ struct RockCalendarView: View {
             // 组间 32 / 组内 12：改版前 6 个块全部 `cardGap 12` 等距平铺，
             // 月历（336pt）与 32pt 高的翻月器被同样对待，重块被轻块夹住（设计报告 §3.2）
             VStack(alignment: .leading, spacing: Spacing.sectionGapLoose) {
-                header
+                VStack(alignment: .leading, spacing: 14) {
+                    header
+                    segmentPicker
+                }
                 pageGroups
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -54,12 +65,28 @@ struct RockCalendarView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             bannerArea
         }
-        .refreshable {
-            await rock.refresh()
+        // 活动段的一次性提示（已保存 / 已删除）：红石段该值为 nil → 传空串 → `PageToast`
+        // 整块不渲染，观感零变化（`PageToast` 把空文案当「没有 toast」）。
+        .overlay(alignment: .bottom) {
+            if segment == .activity {
+                PageToast(message: activity.toastMessage ?? "")
+            }
         }
-        // ⌘R：与下拉刷新同一个方法，不另开请求路径
+        // 下拉刷新按段分流：红石段仍走原来的 `rock.refresh()`（含规律），活动段只刷活动月
+        .refreshable {
+            if segment == .activity {
+                await activity.refresh()
+            } else {
+                await rock.refresh()
+            }
+        }
+        // ⌘R：与下拉刷新同一套分流，不另开请求路径
         .refreshShortcut {
-            Task { await rock.refresh() }
+            if segment == .activity {
+                Task { await activity.refresh() }
+            } else {
+                Task { await rock.refresh() }
+            }
         }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
@@ -78,6 +105,29 @@ struct RockCalendarView: View {
             await rock.loadSchedule()
             await rock.loadRules()
         }
+        // 首次切到活动段才拉活动月（`segment` 初始为红石 → 这一发不会拖慢红石首屏）
+        .task(id: segment) {
+            guard segment == .activity else { return }
+            await activity.load()
+        }
+    }
+
+    // MARK: - 分段
+
+    /// 「红石 | 活动」分段（AC-01）。
+    ///
+    /// 放在 `header` 之下、`pageGroups` 之上：切段只换下面的内容块，标题与攻略入口两段共用。
+    /// 用系统 `.pickerStyle(.segmented)`（先例 `ZGShareView`）而不是自绘按钮 ——
+    /// 系统控件自带无障碍语义（VoiceOver 读「红石，按钮，已选中 1/2」）与 iPad 键盘方向键支持。
+    private var segmentPicker: some View {
+        Picker("分段", selection: $segment) {
+            ForEach(RockSegment.allCases, id: \.self) { item in
+                Text(item.title).tag(item)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(minHeight: 44)
+        .accessibilityLabel("红石 / 活动")
     }
 
     // MARK: - 分组排布（单列 / rail）
@@ -93,6 +143,26 @@ struct RockCalendarView: View {
     /// 因为它依然"看起来正常"，只是信息层级被悄悄换了。
     @ViewBuilder
     private var pageGroups: some View {
+        if segment == .activity {
+            activityColumn
+        } else {
+            redstoneGroups
+        }
+    }
+
+    /// 活动段：**只有一列**（月历 + 翻月器 + 导入入口），宽档下也按主列宽度排。
+    ///
+    /// 为什么不参与 `mainColumnHeight` / `sideColumnHeight` 的联动：那两个值是为了把
+    /// 红石副列的「规律」压到与月历同底（副列里有 `Spacer` 要吃差额）。活动段没有副列，
+    /// 一旦它也去写 `mainColumnHeight`，切回红石段时副列会拿到一个属于活动的错误高度。
+    private var activityColumn: some View {
+        ActivityCalendarView()
+            .frame(maxWidth: metrics.usesRail ? metrics.railMainWidth : .infinity, alignment: .leading)
+    }
+
+    /// 红石段：**与本次改动前逐字相同**（四个分组、rail 双栏、量高联动全部原样）。
+    @ViewBuilder
+    private var redstoneGroups: some View {
         if metrics.usesRail {
             HStack(alignment: .top, spacing: Layout.columnGap) {
                 monthGroup
@@ -189,6 +259,9 @@ struct RockCalendarView: View {
     }
 
     private var subtitle: String {
+        // 活动段换一句副标题：标题仍是「红石」（两段共用同一个页头，这是 AC-01 的形态），
+        // 但副标题必须说清当前在看什么，否则「月历 · 场次 · 规律」会与下面的内容对不上。
+        if segment == .activity { return "月历 · 活动 · 公告导入" }
         if let ranges = rock.visibleResponse?.coveredRanges {
             let trimmed = ranges.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return "已生成 " + trimmed }
@@ -398,6 +471,24 @@ enum RockSheet: Identifiable {
         switch self {
         case .day(let day): return "day-" + day.date
         case .rules: return "rules"
+        }
+    }
+}
+
+/// 红石页内的分段（AC-01：不新增底栏 Tab，只在页内切）。
+///
+/// 红石永远是默认段 —— 两段共用同一个页头（大标题「红石」+ 攻略入口），
+/// 切段只换 `pageGroups` 里的内容块，红石那一块的视图树、数据流、红点语义一个字都没变。
+enum RockSegment: String, CaseIterable, Hashable {
+    /// 红石月历（原样）
+    case redstone
+    /// 活动日历
+    case activity
+
+    var title: String {
+        switch self {
+        case .redstone: return "红石"
+        case .activity: return "活动"
         }
     }
 }
