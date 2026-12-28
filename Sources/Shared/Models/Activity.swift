@@ -709,9 +709,14 @@ struct ActivityFailureEnvelope: Decodable {
     }
 
     /// 从响应体里抽 `{code, message, currentUpdatedAt}`；解析不出给空值，绝不编造
+    ///
+    /// 这里用 **Foundation 的 `JSONDecoder()`**，不能用工程里的 `APIJSON.decoder`：
+    /// 后者定义在 `Sources/Services/APIClient.swift`，而 `Sources/Shared` 会被 Widget target
+    /// 单独编译（不依赖 Services），引用它会让小组件 target 直接编译失败。
+    /// 该信封只有 `String` / `Int` / `Bool` 字段、**没有 `Date`**，不需要自定义日期策略。
     static func parse(_ data: Data) -> (code: String, message: String, currentUpdatedAt: Int?) {
         guard !data.isEmpty,
-              let envelope = try? APIJSON.decoder.decode(ActivityFailureEnvelope.self, from: data),
+              let envelope = try? JSONDecoder().decode(ActivityFailureEnvelope.self, from: data),
               let error = envelope.error else {
             return ("", "", nil)
         }
