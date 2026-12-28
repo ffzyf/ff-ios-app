@@ -19,7 +19,7 @@ enum ActivityCalendarContract {
     static let types: [String] = ["candle", "heart", "spark", "season", "event"]
     static let typeLabels: [String: String] = ["candle": "蜡烛", "heart": "爱心", "spark": "星火", "season": "季节", "event": "其他"]
     static let typeIconKeys: [String: String] = ["candle": "candle", "heart": "heart", "spark": "spark", "season": "season", "event": "event"]
-    static let iconAssets: [String: String] = ["ios": "ic_activity_{key}", "web": "assets/activity/{key}.svg"]
+    static let iconAssets: [String: String] = ["ios": "ic_activity_{key}", "web": "assets/activity/{key}.png"]
     static let typePriority: [String] = ["heart", "candle", "spark", "season", "event"]
     static let batchStatuses: [String] = ["draft", "confirmed", "discarded"]
     static let errorCodes: [String] = ["UNAUTHORIZED", "BAD_REQUEST", "NOT_FOUND", "CONFLICT", "TOO_LARGE", "AI_UNAVAILABLE", "AI_FAILED", "INTERNAL"]

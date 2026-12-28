@@ -119,7 +119,7 @@ struct ActivityDaySheet: View {
 
     private func row(_ event: ActivityEvent) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            ActivityIconView(type: event.activityType, size: 16)
+            ActivityIconView(type: event.activityType, size: 16, title: event.title)
                 .padding(.top, 2)
 
             VStack(alignment: .leading, spacing: 5) {
@@ -135,7 +135,7 @@ struct ActivityDaySheet: View {
                 }
 
                 HStack(spacing: 6) {
-                    ActivityTypeBadge(type: event.activityType, multiplier: event.multiplier)
+                    ActivityTypeBadge(type: event.activityType, multiplier: event.multiplier, title: event.title)
                     Text(event.rangeText)
                         .font(Typography.captionXS)
                         .foregroundStyle(Theme.textSecondary)

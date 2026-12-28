@@ -129,7 +129,7 @@ struct ActivityMonthGrid: View {
         let shown = min(sorted.count, maxIcons)
         return HStack(spacing: 2) {
             ForEach(0..<shown, id: \.self) { index in
-                ActivityIconView(type: sorted[index].activityType, size: 12)
+                ActivityIconView(type: sorted[index].activityType, size: 12, title: sorted[index].title)
             }
             if sorted.count > maxIcons {
                 Text("+" + String(sorted.count - maxIcons))
