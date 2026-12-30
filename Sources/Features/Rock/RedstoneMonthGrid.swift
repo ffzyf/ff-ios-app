@@ -55,6 +55,16 @@ struct RedstoneMonthGrid: View {
     /// 点某天（当天空场次的日子不响应）
     let onSelect: (RedstoneDay) -> Void
 
+    /// 一个网格槽位：`pad` 是 1 号之前的占位空格，`day` 是真实日期。
+    ///
+    /// 为什么合成一个枚举而不是两个 `ForEach`：同一个 `LazyVGrid` 里出现重复 ID
+    /// （占位 `0..<offset` 与日期 `1...dayCount` 在 `offset >= 2` 时重叠）是未定义行为 ——
+    /// 1 月（偏移 4）时 pad 的 1,2,3 会吞掉 1、2、3 号三格。两个 case 各自带序号，ID 不相交。
+    private enum GridSlot: Hashable {
+        case pad(Int)
+        case day(Int)
+    }
+
     private let columns: [GridItem] = Array(repeating: GridItem(.flexible(), spacing: 5), count: 7)
     private let weekdayLabels = ["一", "二", "三", "四", "五", "六", "日"]
 
@@ -81,12 +91,14 @@ struct RedstoneMonthGrid: View {
         VStack(spacing: 8) {
             header
             LazyVGrid(columns: columns, spacing: 5) {
-                // 1 号之前补空格：周一是第一列，所以补 `mondayOffset` 个
-                ForEach(0..<RedstoneClock.mondayOffset(ofMonth: monthKey), id: \.self) { _ in
-                    Color.clear.frame(height: cellHeight)
-                }
-                ForEach(1...RedstoneClock.dayCount(in: monthKey), id: \.self) { dayNumber in
-                    cell(dayNumber: dayNumber)
+                // **只允许一个 ForEach**：ID 唯一性由 `GridSlot` 的 case 保证（见枚举注释）
+                ForEach(slots, id: \.self) { slot in
+                    switch slot {
+                    case .pad:
+                        Color.clear.frame(height: cellHeight)
+                    case .day(let dayNumber):
+                        cell(dayNumber: dayNumber)
+                    }
                 }
             }
         }
@@ -207,6 +219,21 @@ struct RedstoneMonthGrid: View {
     }
 
     // MARK: - 数据
+
+    /// 该月要画的日子（1…28–31）
+    private var dayNumbers: [Int] {
+        let count = RedstoneClock.dayCount(in: monthKey)
+        guard count > 0 else { return [] }
+        return Array(1...count)
+    }
+
+    /// 网格槽位序列：1 号之前补 `mondayOffset` 个占位（周一为首列），再跟 1…dayCount。
+    /// 偏移收进 `0...6`，脏 monthKey 也不会造出负偏移。
+    private var slots: [GridSlot] {
+        let offset = min(max(0, RedstoneClock.mondayOffset(ofMonth: monthKey)), 6)
+        let pads = (0..<offset).map { GridSlot.pad($0) }
+        return pads + dayNumbers.map { GridSlot.day($0) }
+    }
 
     private var daysByDate: [String: RedstoneDay] {
         var map: [String: RedstoneDay] = [:]

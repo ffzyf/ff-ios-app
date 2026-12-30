@@ -66,6 +66,11 @@ final class ActivityStore: ObservableObject {
     private let auth: EarningsAuth
     /// 正在飞的月份，防止翻月来回点触发同月重复请求
     private var loadingMonths: Set<String> = []
+    /// 正在后台静默预取的月份。
+    ///
+    /// 与 `loadingMonths` 分开两本账：预取不置 `isLoading`、不参与前台 loading 态，
+    /// 但同一个月只允许一发预取在飞（翻月来回点时不会攒出一串重复请求）。
+    private var prefetchingMonths: Set<String> = []
 
     /// 识别请求专用的客户端。
     ///
@@ -157,34 +162,96 @@ final class ActivityStore: ObservableObject {
     func load(month: String? = nil, force: Bool = false) async {
         let target = month ?? visibleMonth
         guard ActivityClock.isValidMonthKey(target) else { return }
-        if !force, months[target] != nil { return }
+        // 已有内存值：短路不发请求 —— 但相邻月预取照旧（翻回看过的月份时顺手把邻居备好）
+        if !force, months[target] != nil {
+            prefetchNeighbors(of: target)
+            return
+        }
         guard !loadingMonths.contains(target) else { return }
 
         loadingMonths.insert(target)
         isLoading = true
+        // 无论成功、失败还是被取消，`loadingMonths` 与 `isLoading` 都必须收干净
+        defer {
+            loadingMonths.remove(target)
+            isLoading = !loadingMonths.isEmpty
+            prefetchNeighbors(of: target)
+        }
 
         let cacheKey = ActivityStore.monthKeyPrefix + target
-        await loader.load(
-            key: cacheKey,
-            // 5 分钟新鲜窗：只影响"缓存这次要不要标成可能过期"，不影响展示
-            maxAge: 300,
-            fetch: { [self] in
-                guard let url = API.activityCalendar(month: target) else {
-                    throw APIError.server(code: 0, message: "地址拼错了。")
+        // 请求放进**非结构化**的独立 `Task`：SwiftUI 的 `.task` 在切段 / 离开页面时会取消外层任务，
+        // 结构化子任务会跟着被取消（把一次正常请求变成 `APIError.cancelled`，缓存也写不进去）。
+        // 非结构化任务不继承取消，已发出的请求照常跑完、照常落盘与落地。
+        let task = Task { [weak self] in
+            guard let self = self else { return }
+            await self.loader.load(
+                key: cacheKey,
+                // 5 分钟新鲜窗：只影响"缓存这次要不要标成可能过期"，不影响展示
+                maxAge: 300,
+                fetch: { [weak self] in
+                    guard let self = self else { throw APIError.cancelled }
+                    return try await self.fetchMonth(target)
+                },
+                emit: { [weak self] result in
+                    self?.apply(result, month: target)
                 }
-                let response = try await self.client.get(url, as: ActivityResponse.self)
-                guard response.ok else {
-                    throw APIError.server(code: 200, message: "活动日历暂时读不到，稍后再试。")
-                }
-                return response
-            },
-            emit: { [weak self] result in
-                self?.apply(result, month: target)
-            }
-        )
+            )
+        }
+        await task.value
+    }
 
-        loadingMonths.remove(target)
-        isLoading = !loadingMonths.isEmpty
+    // MARK: - 预取（静默：只填 `months`，不碰任何可见状态）
+
+    /// 拉某个月的原始请求。前景 `load` 与后台 `prefetch` 共用这一份，避免两处闭包漂移。
+    private func fetchMonth(_ target: String) async throws -> ActivityResponse {
+        guard let url = API.activityCalendar(month: target) else {
+            throw APIError.server(code: 0, message: "地址拼错了。")
+        }
+        let response = try await client.get(url, as: ActivityResponse.self)
+        guard response.ok else {
+            throw APIError.server(code: 200, message: "活动日历暂时读不到，稍后再试。")
+        }
+        return response
+    }
+
+    /// 预取 `month ± 1`（只预取左右各一个月，不扩散）。
+    func prefetchNeighbors(of month: String) {
+        guard ActivityClock.isValidMonthKey(month) else { return }
+        prefetch(month: ActivityClock.month(adding: -1, to: month))
+        prefetch(month: ActivityClock.month(adding: 1, to: month))
+    }
+
+    /// 静默预取某个月：已有值 / 正在前台加载 / 正在预取 → 直接跳过。
+    ///
+    /// 三条纪律：
+    /// 1. **绝不改可见状态**（`lastError` / `isOffline` / `isLoading` / `calendarUpdatedAt` 一律不碰）；
+    /// 2. 落值只在「没值」或 `value.updated > existing.updated` 时（慢回包不能把新值盖回旧值）；
+    /// 3. 同一月正在前台加载时丢弃预取结果 —— 前台那份才是用户正在等的。
+    func prefetch(month: String) {
+        guard ActivityClock.isValidMonthKey(month) else { return }
+        guard months[month] == nil else { return }
+        guard !loadingMonths.contains(month) else { return }
+        guard !prefetchingMonths.contains(month) else { return }
+
+        prefetchingMonths.insert(month)
+        let cacheKey = ActivityStore.monthKeyPrefix + month
+        // 本方法是 `@MainActor`，`Task` 继承主 actor 隔离 → 闭包里可以直接改 `prefetchingMonths`
+        // 并让 `emit` 回到主 actor 上写状态（与 `MonitorStore` 的冷却计时同一手法）。
+        Task(priority: .utility) { [weak self] in
+            guard let self = self else { return }
+            defer { self.prefetchingMonths.remove(month) }
+            await self.loader.load(
+                key: cacheKey,
+                maxAge: 300,
+                fetch: { [weak self] in
+                    guard let self = self else { throw APIError.cancelled }
+                    return try await self.fetchMonth(month)
+                },
+                emit: { [weak self] result in
+                    self?.applyPrefetched(result, month: month)
+                }
+            )
+        }
     }
 
     /// 切到某个月并加载（先落 `visibleMonth`，界面立刻响应）
@@ -230,12 +297,15 @@ final class ActivityStore: ObservableObject {
     /// 关键一条：`updated` 没变就**不重写**字典 —— `@Published` 一写就整页重建，
     /// 内容没变就不该惊动视图（与 `RockStore` 同一手法）。
     private func apply(_ result: LoadResult<ActivityResponse>, month: String) {
+        // 取消（SwiftUI 拆 `.task`、快速切段）不是失败：忽略错误，绝不挂离线条
+        if let apiError = result.error as? APIError, apiError.isCancelled {
+            applyValueOnly(result, month: month)
+            return
+        }
+
         if let value = result.value {
-            let existing = months[month]
-            if existing == nil || existing?.updated != value.updated {
-                months[month] = value
-            }
-            calendarUpdatedAt = value.updated
+            writeIfNewer(value, month: month)
+            calendarUpdatedAt = max(calendarUpdatedAt, value.updated)
             lastError = result.error as? APIError
             isOffline = (result.error != nil)
         } else {
@@ -243,6 +313,29 @@ final class ActivityStore: ObservableObject {
             lastError = (result.error as? APIError) ?? .network
             isOffline = true
         }
+    }
+
+    /// 取消分支：有值仍按正常规则落值（`>` 比较 + `calendarUpdatedAt` 取大），但不动错误态
+    private func applyValueOnly(_ result: LoadResult<ActivityResponse>, month: String) {
+        guard let value = result.value else { return }
+        writeIfNewer(value, month: month)
+        calendarUpdatedAt = max(calendarUpdatedAt, value.updated)
+    }
+
+    /// 预取结果落地：**静默**（不写任何可见状态），且只在新值时写。
+    ///
+    /// 同一月正在前台加载时整份丢弃 —— 前台那份回来会走 `apply`，别让预取抢跑。
+    private func applyPrefetched(_ result: LoadResult<ActivityResponse>, month: String) {
+        guard let value = result.value else { return }
+        guard !loadingMonths.contains(month) else { return }
+        writeIfNewer(value, month: month)
+    }
+
+    /// 唯一的落值规则：没值就写，有值只在 `value.updated` **更大**时写
+    /// （慢的预取 / 慢的重试回包不能把更新的数据盖回旧值）。
+    private func writeIfNewer(_ value: ActivityResponse, month: String) {
+        if let existing = months[month], value.updated <= existing.updated { return }
+        months[month] = value
     }
 
     // MARK: - 写：导入识别（只产生草稿批次，不碰正式日历）

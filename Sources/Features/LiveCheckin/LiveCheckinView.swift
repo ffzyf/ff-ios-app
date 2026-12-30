@@ -28,6 +28,16 @@ struct LiveCheckinView: View {
     /// 今天（北京时区）。进页面时算一次：打卡是分钟级操作，跨零点的极端情况留给下次进入
     @State private var todayKey: String = LiveCheckinClock.todayKey()
 
+    /// 一个月历槽位：`pad` 是 1 号之前的占位空格，`day` 是真实日期。
+    ///
+    /// 为什么合成一个枚举而不是两个 `ForEach`：同一个 `LazyVGrid` 里出现重复 ID
+    /// （占位 `0..<offset` 与日期 `1...dayCount` 在 `offset >= 2` 时重叠）是未定义行为，
+    /// 会把 1、2、3 号三格吞掉。两个 case 各自带序号，ID 空间不相交。
+    private enum GridSlot: Hashable {
+        case pad(Int)
+        case day(Int)
+    }
+
     /// 7 列等宽（周一 → 周日）。`spacing` 4 是 393 宽下 7 格还能放下两位数的上限
     private let calendarColumns: [GridItem] = Array(
         repeating: GridItem(.flexible(), spacing: 4),
@@ -312,12 +322,14 @@ struct LiveCheckinView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     weekdayHeader
                     LazyVGrid(columns: calendarColumns, spacing: 4) {
-                        // 当月 1 号之前留空（周一为首列）：偏移由 `LiveCheckinClock` 按北京时区算
-                        ForEach(0..<LiveCheckinClock.mondayOffset(ofMonth: view.month), id: \.self) { _ in
-                            Color.clear.frame(height: 44)
-                        }
-                        ForEach(1...LiveCheckinClock.dayCount(in: view.month), id: \.self) { day in
-                            calendarCell(day: day, month: view.month)
+                        // **只允许一个 ForEach**：ID 唯一性由 `GridSlot` 的 case 保证（见枚举注释）
+                        ForEach(calendarSlots(month: view.month), id: \.self) { slot in
+                            switch slot {
+                            case .pad:
+                                Color.clear.frame(height: 44)
+                            case .day(let day):
+                                calendarCell(day: day, month: view.month)
+                            }
                         }
                     }
                 }
@@ -329,6 +341,16 @@ struct LiveCheckinView: View {
                 LiveCheckinDaySheet(date: selection.id)
             }
         }
+    }
+
+    /// 当月网格槽位：1 号之前补 `mondayOffset` 个占位（周一为首列），再跟 1…dayCount。
+    /// 偏移收进 `0...6`；`dayCount` 异常时给空数组，避免 `1...0` 这种非法区间。
+    private func calendarSlots(month: String) -> [GridSlot] {
+        let offset = min(max(0, LiveCheckinClock.mondayOffset(ofMonth: month)), 6)
+        let count = LiveCheckinClock.dayCount(in: month)
+        let pads = (0..<offset).map { GridSlot.pad($0) }
+        guard count > 0 else { return pads }
+        return pads + (1...count).map { GridSlot.day($0) }
     }
 
     private var weekdayHeader: some View {

@@ -25,6 +25,18 @@ struct ActivityMonthGrid: View {
     /// 点某天（**空的日子也响应** —— 详情浮层会给出「这天没有活动」的空态）
     let onSelect: (String) -> Void
 
+    /// 一个网格槽位：`pad` 是 1 号之前的占位空格，`day` 是真实日期。
+    ///
+    /// 为什么必须合成一个枚举而不是两个 `ForEach`：同一个 `LazyVGrid` 里出现**重复 ID**
+    /// （占位 `0..<offset` 的 id 与日期 `1...dayCount` 的 id 在 `offset >= 2` 时重叠）是
+    /// SwiftUI 的未定义行为 —— 1 月（偏移 4）时 pad 的 id 0,1,2,3 撞上 day 的 1,2,3，
+    /// 1、2、3 号三格被吞掉，表现为「第一行空白、下一行从 4 号开始」。
+    /// 枚举两个 case 各自带自己的序号，ID 空间天然不相交。
+    private enum GridSlot: Hashable {
+        case pad(Int)
+        case day(Int)
+    }
+
     private let columns: [GridItem] = Array(repeating: GridItem(.flexible(), spacing: 5), count: 7)
     private let weekdayLabels = ["一", "二", "三", "四", "五", "六", "日"]
     /// 一格最多画几个图标（契约 `limits.maxIconsPerCell` = 2）
@@ -50,12 +62,14 @@ struct ActivityMonthGrid: View {
         VStack(spacing: 8) {
             header
             LazyVGrid(columns: columns, spacing: 5) {
-                // 1 号之前补空格：周一是第一列，所以补 `mondayOffset` 个
-                ForEach(0..<ActivityClock.mondayOffset(ofMonth: monthKey), id: \.self) { _ in
-                    Color.clear.frame(height: cellHeight)
-                }
-                ForEach(dayNumbers, id: \.self) { dayNumber in
-                    cell(dayNumber: dayNumber)
+                // **只允许一个 ForEach**：ID 唯一性由 `GridSlot` 的 case 保证（见枚举注释）
+                ForEach(slots, id: \.self) { slot in
+                    switch slot {
+                    case .pad:
+                        Color.clear.frame(height: cellHeight)
+                    case .day(let dayNumber):
+                        cell(dayNumber: dayNumber)
+                    }
                 }
             }
         }
@@ -155,6 +169,14 @@ struct ActivityMonthGrid: View {
         let count = ActivityClock.dayCount(in: monthKey)
         guard count > 0 else { return [] }
         return Array(1...count)
+    }
+
+    /// 网格槽位序列：1 号之前补 `mondayOffset` 个占位（周一为首列），再跟 1…dayCount。
+    /// 偏移收进 `0...6`，脏 monthKey 也不会造出负偏移（`0..<0` 或崩溃）。
+    private var slots: [GridSlot] {
+        let offset = min(max(0, ActivityClock.mondayOffset(ofMonth: monthKey)), 6)
+        let pads = (0..<offset).map { GridSlot.pad($0) }
+        return pads + dayNumbers.map { GridSlot.day($0) }
     }
 
     /// 这一天命中的活动（闭区间：跨天活动中间每一天都算）
