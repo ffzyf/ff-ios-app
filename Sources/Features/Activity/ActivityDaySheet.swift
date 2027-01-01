@@ -9,6 +9,12 @@ import SwiftUI
 /// 内容高度是可算的（行数 × 行高 + 头部），给一个刚好包住内容的高度，用户一眼看完、
 /// 不用再把浮层往上拖；极端数据（来源 + 原因都很长）超出部分在浮层里滚动（夹在 220–560）。
 ///
+/// 注意：**本视图自己不挂 `.presentationDetents`**，detent 由 `ActivityCalendarView` 的
+/// `ActivitySheetContent` 在 sheet 内容根上统一挂（按当前 sheet 计算；只挂在条件分支的子视图内部
+/// 会在分支切换时丢掉配置）。高度由这里的 `detentHeight(for:in:)` 提供，父级直接调它。
+/// iOS 18 有「快速关闭再打开 / 同 sheet 换内容时丢 detent、弹成全屏」的系统 bug（FB17115890），
+/// 所以这里另挂一层 `SheetDetentGuard` 兜底（只在系统真的退化成 `.large` 时把高度补回去）。
+///
 /// 为什么自己读 `ActivityStore.shared` 而不是由调用方传数据：删除一条之后这个浮层必须**立刻**
 /// 少一行（`store.visibleEvents` 一更新就重绘），而模态呈现不保证继承环境对象 ——
 /// 单例 + `@ObservedObject` 是这一页唯一稳的写法（与 `EarningsAuth` 同一理由）。
@@ -58,8 +64,8 @@ struct ActivityDaySheet: View {
             .padding(.bottom, 28)
         }
         .scrollIndicators(.hidden)
-        .presentationDetents([.height(detentHeight)])
-        .presentationDragIndicator(.visible)
+        // detent 由父级 `ActivitySheetContent` 统一挂；这一层只是 iOS 18 丢 detent 的兜底
+        .background { SheetDetentGuard(height: detentHeight) }
         .confirmationDialog(
             "删除这条活动？",
             isPresented: deleteDialogShown,
@@ -241,12 +247,20 @@ struct ActivityDaySheet: View {
 
     // MARK: - 高度
 
-    /// 头部（34）+ 每条活动约 92（标题 + 徽标 + 来源/原因）+ 上下留白 50，夹在 220–560
-    private var detentHeight: CGFloat {
+    /// 头部（34）+ 每条活动约 92（标题 + 徽标 + 来源/原因）+ 上下留白 50，夹在 220–560。
+    ///
+    /// 暴露成 `static`：父级 `ActivitySheetContent` 在 sheet 内容根上挂 `.presentationDetents`
+    /// 时也要用同一个公式（`events` 走 `store.events(on:)`，两处不能各算一份）。
+    static func detentHeight(for dayKey: String, in store: ActivityStore) -> CGFloat {
         var height: CGFloat = 96
-        height += CGFloat(events.count) * 92
+        height += CGFloat(store.events(on: dayKey).count) * 92
         if store.lastImportMessage != nil { height += 32 }
         if store.conflictNotice != nil { height += 32 }
         return min(560, max(220, height))
+    }
+
+    /// 本视图自己的高度（兜底 guard 用），公式与父级同一份
+    private var detentHeight: CGFloat {
+        return Self.detentHeight(for: dayKey, in: store)
     }
 }

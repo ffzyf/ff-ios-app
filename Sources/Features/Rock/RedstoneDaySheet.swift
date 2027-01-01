@@ -8,6 +8,12 @@ import SwiftUI
 ///
 /// 高度按「基础 + 待确认徽标 + 备注」三段算，最后夹在 220–520 之间：
 /// 夹上下限是为了极端数据（备注 200 字）不至于把浮层顶到全屏 —— 超出的部分在浮层里滚动。
+///
+/// 注意：**本视图自己不挂 `.presentationDetents`**，detent 由 `RockCalendarView` 的
+/// `RockSheetContent` 在 sheet 内容根上统一挂（按当前 sheet 计算；只挂在条件分支的子视图内部
+/// 会在分支切换时丢掉配置）。高度仍由这里的 `detentHeight(for:)` 提供，父级直接调它。
+/// iOS 18 有「快速关闭再打开 / 同 sheet 换内容时丢 detent、弹成全屏」的系统 bug（FB17115890），
+/// 所以这里另挂一层 `SheetDetentGuard` 兜底（只在系统真的退化成 `.large` 时把高度补回去）。
 struct RedstoneDaySheet: View {
     let day: RedstoneDay
 
@@ -27,8 +33,8 @@ struct RedstoneDaySheet: View {
             .padding(.bottom, 28)
         }
         .scrollIndicators(.hidden)
-        .presentationDetents([.height(detentHeight)])
-        .presentationDragIndicator(.visible)
+        // detent 由父级 `RockSheetContent` 统一挂；这一层只是 iOS 18 丢 detent 的兜底
+        .background { SheetDetentGuard(height: detentHeight) }
     }
 
     // MARK: - 头部
@@ -155,12 +161,20 @@ struct RedstoneDaySheet: View {
 
     /// 基础 196：头部 + 地图行 + 时刻标题 + 胶囊 + 上下留白。
     /// 待确认徽标不额外加高（它和标题同一行），备注按两行算 58pt。
-    private var detentHeight: CGFloat {
+    ///
+    /// 暴露成 `static`：父级 `RockSheetContent` 在 sheet 内容根上挂 `.presentationDetents`
+    /// 时也要用同一个公式，两处不能各算一份（会漂）。
+    static func detentHeight(for day: RedstoneDay) -> CGFloat {
         var height: CGFloat = 196
         if day.times.isEmpty { height += 8 }
         // 5.1.2 / R3：每场多一行「11:08 → 12:00（52 分钟）」，约 16pt
         height += CGFloat(RedstoneTimeline.occurrences(on: day).count) * 16
         if !day.note.isEmpty { height += 58 }
         return min(520, max(220, height))
+    }
+
+    /// 本视图自己的高度（兜底 guard 用），公式与父级同一份
+    private var detentHeight: CGFloat {
+        return Self.detentHeight(for: day)
     }
 }

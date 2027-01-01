@@ -114,8 +114,8 @@ struct ActivityImportView: View {
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
         }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
+        // detent / 拖拽条由父级 `ActivitySheetContent` 统一挂在 sheet 内容根上（同 5.7.16 的 DaySheet 口径），
+        // 子视图再挂一份会与父级重复、互相覆盖。
         .onChange(of: auth.isLoggedIn) { _, loggedIn in
             // 用户去收益页登录完回来 → 把「需要登录」标记清掉，直接回到表单
             if loggedIn { store.clearRequiresLogin() }
