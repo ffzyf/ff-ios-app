@@ -8,9 +8,13 @@ import UIKit
 /// Apple 论坛 FB17115890 / Stack Overflow 77033853（`.sheet(item:)` 直接换 item 丢 detents）
 /// 与 79360585（快速开关偶发）记录的都是这件事。
 ///
-/// 调用方（`RockCalendarView` / `ActivityCalendarView`）已做「排队呈现 + `.id` 重建」消除触发条件；
-/// 这里再留一层安全网：内容出现后检查 `UISheetPresentationController`，
-/// **只有在系统真的退化成只有 `.large` 时**，才用 UIKit 把自定义高度补回去。
+/// 调用方（`RockCalendarView` / `ActivityCalendarView`）用系统 `.sheet(item:)` 呈现
+/// （**不再自写 presented / dismissing 状态机** —— 那套排队状态在快速连点时会被
+/// 绑定写回与 `onDismiss` 的回调顺序卡死，导致弹层再也弹不出来），根级 detents 由
+/// `RockSheetContent` / `ActivitySheetContent` 按当前内容统一挂、并用 `.id` 重建内容。
+/// 于是「iOS 18 丢 detent」只剩这里一层兜底：内容出现后**多次**复查
+/// `UISheetPresentationController`（0.1s / 0.6s，另加 `didMove(toParent:)` 补排），
+/// **只有在系统真的退化成只有 `.large` 时**才用 UIKit 把自定义高度补回去。
 /// 正常情况（detents 已被 SwiftUI 正确应用）一行不改 —— 这层是兜底，不是主路径。
 ///
 /// 用法（只用于「自定义高度 detent」的 sheet，不要挂在 `.large` 的 sheet 上）：
@@ -58,11 +62,17 @@ struct SheetDetentGuard: UIViewControllerRepresentable {
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            // `makeUIViewController` 里那次 `sync` 排的检查可能跑早了（那时 sheet 控制器还没就位
-            // 或 SwiftUI 尚未应用 detents），而 `hasScheduledCheck` / `scheduledHeight` 会把
-            // 「同高度」的重复调度挡掉 —— 所以这里无条件再查一次。`repairIfDegraded` 幂等，
-            // 不退化时什么都不做，多查一次没有副作用。
-            forceScheduleCheck()
+            // 无条件排多次复查（见 `scheduleMultiCheck`）
+            scheduleMultiCheck()
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            // 被挂进 SwiftUI 的宿主链 / 被摘下时各排一次：挂上的那一刻 sheet 控制器才可见，
+            // 摘下（parent == nil）时排的检查会因为找不到宿主而直接返回，无副作用
+            if parent != nil {
+                scheduleMultiCheck()
+            }
         }
 
         /// 同步期望高度（`updateUIViewController` 调用）。
@@ -74,12 +84,6 @@ struct SheetDetentGuard: UIViewControllerRepresentable {
             scheduleCheckIfNeeded()
         }
 
-        /// `viewDidAppear` 用：无视「同高度已排过」的挡板，强制重排一次检查。
-        private func forceScheduleCheck() {
-            hasScheduledCheck = false
-            scheduleCheckIfNeeded()
-        }
-
         /// 排一次延迟检查：等 0.1s 让 SwiftUI 先把自己的 detents 应用上去，
         /// 再去读 `detents` 判断系统有没有丢掉它。
         private func scheduleCheckIfNeeded() {
@@ -87,7 +91,24 @@ struct SheetDetentGuard: UIViewControllerRepresentable {
             if hasScheduledCheck && abs(scheduledHeight - height) < 0.5 { return }
             hasScheduledCheck = true
             scheduledHeight = height
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            scheduleRepair(after: 0.1)
+        }
+
+        /// 无条件排**两次**复查（`viewDidAppear` / `didMove(toParent:)` 用）：
+        /// 0.1s 那次可能太早 —— 宿主 sheet 控制器还没就位（`hostSheetController()` 返回 nil）
+        /// 或 SwiftUI 尚未把 detents 应用上去；0.6s 那次补上。
+        /// `repairIfDegraded()` 幂等（修好后再查时 detents 已不是 `.large`，直接跳过），多查无害。
+        private func scheduleMultiCheck() {
+            guard height > 0 else { return }
+            hasScheduledCheck = true
+            scheduledHeight = height
+            scheduleRepair(after: 0.1)
+            scheduleRepair(after: 0.6)
+        }
+
+        /// 延迟排队一次「退化检查」。主队列 + `[weak self]`，不持有控制器。
+        private func scheduleRepair(after delay: TimeInterval) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 self?.repairIfDegraded()
             }
         }

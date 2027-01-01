@@ -22,15 +22,14 @@ struct RockCalendarView: View {
     /// 当前弹层。用**一个** sheet 装两种内容（某天场次 / 规律说明）：
     /// 同一个视图上挂两个 `.sheet` 在 iOS 上容易互相顶掉，改成一个 sheet 派发最稳。
     ///
-    /// 驱动方式从 `.sheet(item:)` 改成 `.sheet(isPresented:)` + 手动排队，
-    /// 因为 iOS 18 上 `.sheet(item:)` 直接换 item（或关掉后立刻重开）会丢 `.presentationDetents`
-    /// 弹成全屏（FB17115890 / SO 77033853）。这里的三个状态配合 `presentSheet(_:)` 做排队：
-    /// `isSheetPresented` 是实际呈现开关、`isSheetDismissing` 是「正在收起」、
-    /// `pendingSheet` 是收起期间被点中的下一个弹层（等 `onDismiss` 后再弹）。
+    /// 一律用**系统托管的 `.sheet(item:)`**，绝不自写 presented / dismissing 状态机
+    /// （5.7.17 试过 `isSheetPresented` + `isSheetDismissing` + `pendingSheet` 排队，
+    /// 快速连点 / 关闭时绑定写回与 `onDismiss` 回调顺序会错位，`isSheetDismissing` 永久停在 true，
+    /// 弹层再也弹不出来 —— 已撤）。iOS 18 丢 detent 的问题改由两层兜底：
+    /// ① `RockSheetContent` 把 `.presentationDetents` / `.presentationDragIndicator`
+    ///    按当前内容算好挂在 sheet 内容根上（不再只挂在分支子视图内部）；`.id(sheet.id)` 保证换内容时重建；
+    /// ② `RedstoneDaySheet` 里的 `SheetDetentGuard` 在系统真的退化成只有 `.large` 时用 UIKit 补回高度。
     @State private var activeSheet: RockSheet?
-    @State private var isSheetPresented: Bool = false
-    @State private var isSheetDismissing: Bool = false
-    @State private var pendingSheet: RockSheet?
     @State private var showsGuide: Bool = false
     /// 「红石 | 活动」分段（AC-01：不新增底栏 Tab，只在红石页内切段）
     @State private var segment: RockSegment = .redstone
@@ -97,23 +96,9 @@ struct RockCalendarView: View {
                 Task { await rock.refresh() }
             }
         }
-        .sheet(isPresented: $isSheetPresented, onDismiss: {
-            isSheetDismissing = false
-            guard let next = pendingSheet else { return }
-            pendingSheet = nil
-            // 再等一拍：旧 presentation 完全释放后再弹新的，避开 iOS 18 快速重弹丢 detent 的 bug
-            DispatchQueue.main.async {
-                activeSheet = next
-                isSheetPresented = true
-            }
-        }) {
-            if let sheet = activeSheet {
-                RockSheetContent(sheet: sheet, rules: rock.rules, usesFallback: rock.rulesFallback)
-                    .id(sheet.id)
-            }
-        }
-        .onChange(of: isSheetPresented) { _, presented in
-            if !presented { isSheetDismissing = true }
+        .sheet(item: $activeSheet) { sheet in
+            RockSheetContent(sheet: sheet, rules: rock.rules, usesFallback: rock.rulesFallback)
+                .id(sheet.id)
         }
         .fullScreenCover(isPresented: $showsGuide) {
             // 显式再注入一次环境对象：不依赖模态呈现是否继承（与文章详情同一约定）
@@ -129,22 +114,6 @@ struct RockCalendarView: View {
             guard segment == .activity else { return }
             await activity.load()
         }
-    }
-
-    // MARK: - 弹层呈现
-
-    /// 弹出红石页的某一种弹层（当日详情 / 规律说明）。
-    ///
-    /// iOS 18 SwiftUI bug（FB17115890）：弹层还没完全收起就弹下一个（或同一个 sheet 直接换 item），
-    /// 系统偶尔会忽略 `presentationDetents`，把自适应高度的弹层弹成整屏。
-    /// 这里把「正在展示 / 正在收起」期间的点击排队，等 `onDismiss` 之后再弹。
-    private func presentSheet(_ sheet: RockSheet) {
-        if isSheetPresented || isSheetDismissing {
-            pendingSheet = sheet
-            return
-        }
-        activeSheet = sheet
-        isSheetPresented = true
     }
 
     // MARK: - 分段
@@ -412,7 +381,7 @@ struct RockCalendarView: View {
             if response.items.isEmpty {
                 RockMonthStateView(
                     mode: .empty,
-                    onShowRules: { presentSheet(.rules) },
+                    onShowRules: { activeSheet = .rules },
                     onReturnCurrent: returnCurrentAction
                 )
             } else {
@@ -425,7 +394,7 @@ struct RockCalendarView: View {
                     // 高度跟着 +8 才是"同一块格子变大了"（设计文档 §4.2）。
                     cellHeight: metrics.usesRail ? 64 : 56
                 ) { day in
-                    presentSheet(.day(day))
+                    activeSheet = .day(day)
                 }
             }
         } else if let error = rock.lastError, !rock.isLoading {
@@ -453,7 +422,7 @@ struct RockCalendarView: View {
             title: "为什么是这天？",
             detail: rulesDetail
         ) {
-            presentSheet(.rules)
+            activeSheet = .rules
         }
     }
 
@@ -497,7 +466,7 @@ struct RockCalendarView: View {
 }
 
 /// 红石页的两种弹层。`Identifiable` 的 id 必须是稳定的字符串：
-/// 用日期/常量拼最直观，`.sheet(isPresented:)` 里再靠 `.id(sheet.id)` 让内容随 sheet 重建。
+/// 用日期/常量拼最直观，`.sheet(item:)` 在 id 变化时重建内容（外层仍加 `.id(sheet.id)` 兜底）。
 enum RockSheet: Identifiable {
     case day(RedstoneDay)
     case rules
@@ -518,10 +487,10 @@ enum RockSheet: Identifiable {
 /// presentation 的配置 —— 于是「先看规律（全屏）→ 再点某天」偶尔就整屏空白一大片。
 /// 现在 detent / 拖拽条**按当前 sheet 现算**并挂在根上，任一分支都不会继承上一次的 `.large`。
 ///
-/// iOS 18 上还有「快速重弹 / 换内容丢 detent」的系统 bug（FB17115890），
-/// 触发条件由 `RockCalendarView.presentSheet(_:)` 排队消除，另有两层兜底：
-/// `.id(sheet.id)` 让内容重建、`RedstoneDaySheet` 内部的 `SheetDetentGuard` 在系统真的
-/// 退化成只有 `.large` 时用 UIKit 把高度补回去。
+/// iOS 18 上还有「快速重弹 / 换内容丢 detent」的系统 bug（FB17115890）。现在**不做排队**
+/// （自写 presented / dismissing 状态机会卡死，见 `activeSheet` 的注释），只靠两层兜底：
+/// `.id(sheet.id)` 让内容随 sheet 重建、`RedstoneDaySheet` 内部的 `SheetDetentGuard`
+/// 在系统真的退化成只有 `.large` 时用 UIKit 把高度补回去（它会在 0.1s / 0.6s 多次复查）。
 private struct RockSheetContent: View {
     let sheet: RockSheet
     let rules: RedstoneRules?

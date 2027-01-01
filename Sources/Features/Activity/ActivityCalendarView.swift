@@ -15,15 +15,14 @@ struct ActivityCalendarView: View {
     @Environment(\.layoutMetrics) private var metrics
     /// 当前弹层：一个 `.sheet` 派发两种内容（同屏挂两个 `.sheet` 会互相遮蔽）。
     ///
-    /// 驱动方式从 `.sheet(item:)` 改成 `.sheet(isPresented:)` + 手动排队 ——
-    /// iOS 18 上 `.sheet(item:)` 直接换 item（或关掉后立刻重开）会丢 `.presentationDetents`
-    /// 弹成全屏（FB17115890 / SO 77033853）。三个状态配合 `presentSheet(_:)` 做排队：
-    /// `isSheetPresented` 是实际呈现开关、`isSheetDismissing` 是「正在收起」、
-    /// `pendingSheet` 是收起期间被点中的下一个弹层（等 `onDismiss` 后再弹）。
+    /// 一律用**系统托管的 `.sheet(item:)`**，绝不自写 presented / dismissing 状态机
+    /// （5.7.17 试过 `isSheetPresented` + `isSheetDismissing` + `pendingSheet` 排队，
+    /// 快速连点 / 关闭时绑定写回与 `onDismiss` 回调顺序会错位，`isSheetDismissing` 永久停在 true，
+    /// 弹层再也弹不出来 —— 已撤）。iOS 18 丢 detent 的问题改由两层兜底：
+    /// ① `ActivitySheetContent` 把 `.presentationDetents` / `.presentationDragIndicator`
+    ///    按当前内容算好挂在 sheet 内容根上；`.id(sheet.id)` 保证换内容时重建；
+    /// ② `ActivityDaySheet` 里的 `SheetDetentGuard` 在系统真的退化成只有 `.large` 时用 UIKit 补回高度。
     @State private var activeSheet: ActivitySheet?
-    @State private var isSheetPresented: Bool = false
-    @State private var isSheetDismissing: Bool = false
-    @State private var pendingSheet: ActivitySheet?
 
     /// 显式空 init：存储属性全是私有 `@State` / `@ObservedObject` / `@Environment`，
     /// 自动合成的 memberwise init 会降级成 private，跨文件 `ActivityCalendarView()` 就编不过。
@@ -47,40 +46,10 @@ struct ActivityCalendarView: View {
                 store.clearToast()
             }
         }
-        .sheet(isPresented: $isSheetPresented, onDismiss: {
-            isSheetDismissing = false
-            guard let next = pendingSheet else { return }
-            pendingSheet = nil
-            // 再等一拍：旧 presentation 完全释放后再弹新的，避开 iOS 18 快速重弹丢 detent 的 bug
-            DispatchQueue.main.async {
-                activeSheet = next
-                isSheetPresented = true
-            }
-        }) {
-            if let sheet = activeSheet {
-                ActivitySheetContent(sheet: sheet, store: store)
-                    .id(sheet.id)
-            }
+        .sheet(item: $activeSheet) { sheet in
+            ActivitySheetContent(sheet: sheet, store: store)
+                .id(sheet.id)
         }
-        .onChange(of: isSheetPresented) { _, presented in
-            if !presented { isSheetDismissing = true }
-        }
-    }
-
-    // MARK: - 弹层呈现
-
-    /// 弹出活动段的某一种弹层（当日详情 / 导入公告）。
-    ///
-    /// iOS 18 SwiftUI bug（FB17115890）：弹层还没完全收起就弹下一个（或同一个 sheet 直接换 item），
-    /// 系统偶尔会忽略 `presentationDetents`，把自适应高度的弹层弹成整屏。
-    /// 这里把「正在展示 / 正在收起」期间的点击排队，等 `onDismiss` 之后再弹。
-    private func presentSheet(_ sheet: ActivitySheet) {
-        if isSheetPresented || isSheetDismissing {
-            pendingSheet = sheet
-            return
-        }
-        activeSheet = sheet
-        isSheetPresented = true
     }
 
     // MARK: - 状态行 + 主操作
@@ -94,7 +63,7 @@ struct ActivityCalendarView: View {
             Spacer(minLength: 8)
             Button {
                 Haptics.light()
-                presentSheet(.importFlow)
+                activeSheet = .importFlow
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "square.and.arrow.down")
@@ -258,7 +227,7 @@ struct ActivityCalendarView: View {
                     // 窄档 60 / 宽档 68：宽档格子变宽，高度跟着长才不会变成扁片
                     cellHeight: metrics.usesRail ? 68 : 60
                 ) { dayKey in
-                    presentSheet(.day(dayKey))
+                    activeSheet = .day(dayKey)
                 }
             }
         } else if let error = store.lastError, !store.isLoading {
@@ -299,10 +268,10 @@ struct ActivityCalendarView: View {
 /// 系统会沿用上一次 presentation 的配置 —— 于是「先开导入（全屏）→ 再点某天」偶尔就整屏空白一大片。
 /// 现在 detent / 拖拽条**按当前 sheet 现算**并挂在根上，任一分支都不会继承上一次的 `.large`。
 ///
-/// iOS 18 上还有「快速重弹 / 换内容丢 detent」的系统 bug（FB17115890），
-/// 触发条件由 `ActivityCalendarView.presentSheet(_:)` 排队消除，另有两层兜底：
-/// `.id(sheet.id)` 让内容重建、`ActivityDaySheet` 内部的 `SheetDetentGuard` 在系统真的
-/// 退化成只有 `.large` 时用 UIKit 把高度补回去。
+/// iOS 18 上还有「快速重弹 / 换内容丢 detent」的系统 bug（FB17115890）。现在**不做排队**
+/// （自写 presented / dismissing 状态机会卡死，见 `activeSheet` 的注释），只靠两层兜底：
+/// `.id(sheet.id)` 让内容随 sheet 重建、`ActivityDaySheet` 内部的 `SheetDetentGuard`
+/// 在系统真的退化成只有 `.large` 时用 UIKit 把高度补回去（它会在 0.1s / 0.6s 多次复查）。
 private struct ActivitySheetContent: View {
     let sheet: ActivitySheet
     /// 当日详情的高度公式要读 store 的最新状态（活动条数 / 提示条），传单例进来
@@ -343,7 +312,7 @@ private struct ActivitySheetContent: View {
 }
 
 /// 活动页的两种弹层。`Identifiable` 的 id 用稳定字符串：
-/// 用日期 / 常量拼最直观（同 `RockSheet`）；`.sheet(isPresented:)` 里再靠 `.id(sheet.id)` 重建内容。
+/// 用日期 / 常量拼最直观（同 `RockSheet`）；`.sheet(item:)` 换内容时再由外层 `.id(sheet.id)` 重建。
 enum ActivitySheet: Identifiable {
     /// 某一天的活动详情
     case day(String)
